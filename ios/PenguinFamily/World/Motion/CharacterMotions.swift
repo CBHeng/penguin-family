@@ -50,6 +50,9 @@ nonisolated struct CharacterMotions: Equatable, Sendable {
         /// 一直循環、不會播完。
         var loops: Bool { cycle != nil }
 
+        /// 指定要用的造型（姿勢與分段的每一段，ADR 0011）；照面向播的不列。render 照它先準備姿勢的貼圖（ADR 0012）。
+        var looks: [String] { (look.map { [$0] } ?? []) + stages.map(\.look) }
+
         /// 第 `t` 秒（從開始播算起）的樣子：一次性的停在兩端，循環的接回開頭，分段的看那一刻在哪一段。
         /// 造型沒有這個方向或姿勢、或這個方向沒有片段時是 nil。
         func pose(facing: Facing, rig: VectorRig, at t: Double) -> CharacterPose? {

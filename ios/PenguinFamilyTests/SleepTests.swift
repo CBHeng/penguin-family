@@ -396,6 +396,42 @@ struct SleepFrameTests {
 
     static func index(_ frame: FrameBuilder.Frame, _ key: DrawKey) -> Int? { frame.sprites.firstIndex { $0.key == key } }
 
+    // MARK: - 姿勢用到才畫（ADR 0012）
+
+    /// 模擬交出已經排定的動作：走去床邊時是上床、睡覺；上床時是睡覺；睡著、待機時沒有。
+    @Test func snapshotListsTheMotionsComingUpOnTheWayToBed() throws {
+        var sim = SleepTests.simulation([Tile(i: 6, j: 6)], wander: [SleepTests.config()])
+        _ = sim.step()
+        guard case .move = SleepTests.intent(sim) else {
+            Issue.record("沒有走去床邊：\(String(describing: SleepTests.intent(sim)))")
+            return
+        }
+        #expect(SleepTests.character(sim)?.upcoming == [.climbIn, .sleep])
+        var guardSteps = 0
+        while SleepTests.intent(sim) != .climbIn, guardSteps < 30 * 60 { _ = sim.step(); guardSteps += 1 }
+        #expect(SleepTests.intent(sim) == .climbIn && SleepTests.character(sim)?.upcoming == [.sleep])
+        while SleepTests.intent(sim) != .sleep, guardSteps < 30 * 120 { _ = sim.step(); guardSteps += 1 }
+        #expect(SleepTests.intent(sim) == .sleep && SleepTests.character(sim)?.upcoming == [])
+    }
+
+    /// 畫面準備照正在播與排定的動作列出要用的造型（只列動作指定的造型，例如躺姿；照面向播的不列）。
+    @Test func drawListAsksForThePostureBeforeClimbingIn() throws {
+        let builder = try Self.builder()
+        func wanted(_ character: SimulationSnapshot.Character) -> Set<DrawList.LookKey>? {
+            FrameBuilderTests.build(builder, FrameBuilderTests.snapshot([character])).drawList?.wantedLooks
+        }
+        let id = Self.ids[0], lie: Set = [DrawList.LookKey(id: id, look: "lie")]
+        var walking = SimulationSnapshot.Character(id: id, position: TilePosition(i: 6, j: 6), facing: .backLeft,
+                                                   activity: .moving(.slow, elapsed: 1))
+        #expect(wanted(walking) == [])
+        walking.upcoming = [.climbIn, .sleep]
+        // 上床的分段用了左後與躺姿；左後是方向，一樣列出來（render 只照姿勢準備）
+        #expect(wanted(walking) == lie.union([DrawList.LookKey(id: id, look: "backLeft")]))
+        #expect(wanted(Self.sleeping(id, slot: 0)) == lie)
+        let standing = SimulationSnapshot.Character(id: id, position: TilePosition(i: 6, j: 6), facing: .front, activity: .still)
+        #expect(wanted(standing) == [])
+    }
+
     @Test func sleepersAreDrawnOnTheBedAndTheNearOneInFront() throws {
         let builder = try Self.builder()
         for swapped in [false, true] {   // 先到先選，兩隻可能對調

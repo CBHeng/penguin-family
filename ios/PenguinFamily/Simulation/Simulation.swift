@@ -203,8 +203,19 @@ nonisolated struct Simulation: Sendable {
         SimulationSnapshot(tick: tick, characters: characters.map { character in
             SimulationSnapshot.Character(id: character.id, position: character.position, facing: character.facing,
                                          activity: Self.activity(of: character), height: character.height,
-                                         support: character.bed?.slot.furniture, meters: Self.meters(of: character))
+                                         support: character.bed?.slot.furniture, meters: Self.meters(of: character),
+                                         upcoming: Self.upcoming(of: character))
         }, isActive: isActive, wakeAt: wakeAt)
+    }
+
+    /// 已經排定、接下來會播的動作（ADR 0012）：走去床邊時是上床、睡覺；上床時是睡覺；坐下時是打瞌睡。
+    private static func upcoming(of character: Character) -> [CharacterBehavior.Intent] {
+        switch character.behavior.intent {
+        case .climbIn: return [.sleep]
+        case .sitDown: return [.doze]
+        case .move: return character.wander?.headingToBed == true ? [.climbIn, .sleep] : []
+        default: return []
+        }
     }
 
     // MARK: - 事件與節拍

@@ -31,6 +31,12 @@ nonisolated struct DrawList: Equatable, Sendable {
         case effect(String, transform: Affine2D, alpha: Double)
     }
 
+    /// 一隻角色的一個造型（方向或姿勢）。
+    struct LookKey: Hashable, Sendable {
+        let id: CharacterID
+        let look: String
+    }
+
     /// 畫面大小（pt）。
     let viewportWidth: Double
     let viewportHeight: Double
@@ -39,4 +45,17 @@ nonisolated struct DrawList: Equatable, Sendable {
     let topLeftY: Double
     let pointsPerUnit: Double
     let items: [Item]
+    /// 這一格要用與快要用的造型（ADR 0012）：render 照它把還沒畫的姿勢先在背景畫好、把沒有任何一隻要用的姿勢釋放。
+    /// 例如走去床邊時已經列出上床會用的躺姿。`items` 用到的造型不必另外列。
+    var wantedLooks: Set<LookKey> = []
+
+    /// 這個造型這一格要用或快要用。
+    func wants(_ key: LookKey) -> Bool {
+        wantedLooks.contains(key) || items.contains { item in
+            switch item {
+            case .character(let id, let look, _), .shadow(let id, let look, _, _): LookKey(id: id, look: look) == key
+            case .polygons, .effect: false
+            }
+        }
+    }
 }

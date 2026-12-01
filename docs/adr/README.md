@@ -18,6 +18,7 @@
 | [0009](0009-characters-species-motion-data.md) | 角色不分物種：名單（幾隻、哪種動物）與動作都是資料，動作由私有素材 repo 匯出成關鍵影格，App 只放播放器（片段的格式由 0010 擴充） | accepted |
 | [0010](0010-motion-visibility-loops-effects.md) | 片段可以換部件（藏起來、換顯示哪一個）、動作可以循環；特效的形狀不分物種共用，怎麼動照樣是匯出的片段（擴充 0009） | accepted |
 | [0011](0011-postures-staged-motions-bed.md) | 躺姿是另一個造型（姿勢），動作可以分段帶位移，家具有床位、角色可以在家具上；半透明的影子、躺著的觸控範圍（擴充 0009、0010） | accepted |
+| [0012](0012-texture-memory-on-demand-postures.md) | 貼圖省記憶體：外框與影子單色、留白縮小、解析度照箱庭最大的縮放（修改 0007 的解析度），姿勢用到才在背景畫（擴充 0011） | proposed |
 
 ## 已取代
 

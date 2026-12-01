@@ -37,6 +37,8 @@ nonisolated struct WanderRoutine: Sendable {
     let room: RoomLayout
     /// 這次活動還沒做的步驟。
     private(set) var plan: [Step] = []
+    /// 正在走去床邊（計畫的最後一步是上床睡，ADR 0012 用它提早準備躺姿）。
+    var headingToBed: Bool { plan.last == .sleep }
     /// 每種活動上次開始的時間（秒），算冷卻用。
     private var lastStarted: [String: Double] = [:]
     /// 正在做（或剛做完）的活動 id；還沒開始是 nil。打瞌睡是 `doze`、去床上睡是 `sleep`。

@@ -55,7 +55,7 @@ App 分四塊，資料只往一個方向流（ADR 0008）：
 | 檔案 | 職責 |
 |---|---|
 | [VectorRig.swift](../ios/PenguinFamily/World/Vector/VectorRig.swift) | `vector.json` 的資料格式與檢查（部件的形狀、轉軸、顏色層、外框；平常藏起來的部件、不描共用外框的部件（ADR 0010）；右邊翻轉左邊；姿勢（方向之外的造型，例如仰睡）與它的影子、觸控範圍（ADR 0011）；不要求特定部件，不分物種）；`Affine2D` 矩陣；某一格的樣子 `CharacterPose` 換成每個部件的矩陣（翻轉的方向用來源的姿勢再翻）、這一格要畫哪些部件、特效放到畫布上的矩陣（翻轉的方向只翻位置）；身體中央在腳底上方多高（鏡頭用）。 |
-| [VectorRasterizer.swift](../ios/PenguinFamily/World/Vector/VectorRasterizer.swift) | 載入時用 Core Graphics 把每個畫好的方向與姿勢的每個部件畫成兩張貼圖（外框、顏色；外形是空的部件只有顏色），影子與共用特效也各畫成一張，解析度照抱抱近景的倍率準備（螢幕倍率最多算到 2）；裁切每一組取聯集、組與組取交集；不用畫就能算出貼圖佔多少記憶體。 |
+| [VectorRasterizer.swift](../ios/PenguinFamily/World/Vector/VectorRasterizer.swift) | 用 Core Graphics 把一個造型（方向或姿勢）的每個部件畫成兩張貼圖（外框是只存蓋住多少的單色圖、顏色是 RGBA；外形是空的部件只有顏色），姿勢的影子是單色圖，共用特效一張顏色；解析度照箱庭最大的縮放（每單位 9 個像素），每張圖多留 4 個像素、對齊像素格子（ADR 0012）；裁切每一組取聯集、組與組取交集；不用畫就能算出每個造型的貼圖佔多少記憶體。 |
 | [PlaceholderRig.swift](../ios/PenguinFamily/World/Vector/PlaceholderRig.swift) | 沒有角色包時的造型：替身（`graySilhouette()`，借同物種的形狀整隻塗灰）；同物種都沒有角色包時的灰色剪影（`VectorRig.placeholder`：只有正面，手藏在身體裡）與它的動作（`CharacterMotions.placeholder`：程式裡寫好的幾個關鍵影格，哈囉時手轉出來揮）。 |
 
 **`World/Room/`：箱庭怎麼畫**
@@ -76,14 +76,14 @@ App 分四塊，資料只往一個方向流（ADR 0008）：
 | 檔案 | 職責 |
 |---|---|
 | [FrameBuilder.swift](../ios/PenguinFamily/World/Frame/FrameBuilder.swift) | 每次螢幕更新拿模擬最近兩份快照內插：每隻的位置、這一格的樣子（照牠的動作資料找這個方向的片段，播到走了幾秒或「畫的時間 − 開始的時間」；藏起來的部件不畫，看得到的特效緊接在那隻後面）、前後順序（角色在家具旁邊時依格子關係），交出繪製清單；鏡頭（對準第一隻的身體中央）、縮放、拖曳、捏合、閒置後鏡頭回到第一隻；點到哪一隻。不改世界狀態，不分物種。 |
-| [DrawList.swift](../ios/PenguinFamily/World/Frame/DrawList.swift) | 繪製清單：這一格由遠到近要畫的多邊形、角色部件（每個部件一個換到畫面 pt 的矩陣）、角色底下的影子與共用特效（矩陣與透明度）。可以比較，和上一格一樣就不重畫。 |
+| [DrawList.swift](../ios/PenguinFamily/World/Frame/DrawList.swift) | 繪製清單：這一格由遠到近要畫的多邊形、角色部件（每個部件一個換到畫面 pt 的矩陣）、角色底下的影子與共用特效（矩陣與透明度），與這一格要用、快要用的造型（`wantedLooks`，render 照它先準備姿勢的貼圖，ADR 0012）。可以比較，和上一格一樣就不重畫。 |
 
 **`World/Render/`：用 Metal 畫出來**
 
 | 檔案 | 職責 |
 |---|---|
 | [MetalRoomView.swift](../ios/PenguinFamily/World/Render/MetalRoomView.swift) | 把 Metal 畫面放進 SwiftUI；`GameLoop` 跟著螢幕更新（最高到手機支援的更新率）：讀模擬最新的快照（不等它）、準備畫面，繪製清單變了才畫，沒事時暫停；畫面出現時開模擬的執行緒、拆掉時停下；把模擬的輸出事件交出去。 |
-| [SpriteRenderer.swift](../ios/PenguinFamily/World/Render/SpriteRenderer.swift) | 載入時把箱庭的多邊形切成三角形、角色的部件畫成貼圖（含 mipmap）；每一格只照繪製清單畫：多邊形、角色（先畫整隻的外框再畫顏色，貼圖的四個角照清單裡的矩陣放；右前、右後翻轉左邊的貼圖）、共用特效（乘上透明度）。不算姿勢、不排序。4 倍多重取樣抗鋸齒。shader 在同資料夾的 `Sprites.metal`。 |
+| [SpriteRenderer.swift](../ios/PenguinFamily/World/Render/SpriteRenderer.swift) | 載入時把箱庭的多邊形切成三角形、角色的方向與共用特效畫成貼圖（含 mipmap）；姿勢的貼圖照繪製清單的 `wantedLooks` 在背景佇列畫好、用不到就釋放，來不及時當場畫（ADR 0012）；每一格只照繪製清單畫：多邊形、角色（先畫整隻的外框再畫顏色，外框與影子是單色貼圖乘上顏色；貼圖的四個角照清單裡的矩陣放；右前、右後翻轉左邊的貼圖）、共用特效（乘上透明度）。不算姿勢、不排序。4 倍多重取樣抗鋸齒。shader 在同資料夾的 `Sprites.metal`。 |
 | [PerfSignposts.swift](../ios/PenguinFamily/World/Render/PerfSignposts.swift) | 量效能用的標記（signpost）：遊戲迴圈每一格、畫面準備、畫、等畫布、點擊，與模擬的執行緒每次推進各花多久，在 Instruments 的 Points of Interest 看。 |
 
 ### Behavior：角色想做什麼
@@ -103,7 +103,7 @@ App 分四塊，資料只往一個方向流（ADR 0008）：
 | 檔案 | 職責 |
 |---|---|
 | [Simulation.swift](../ios/PenguinFamily/Simulation/Simulation.swift) | 唯一的世界狀態：台上每一隻的位置、面向、狀態機、閒晃、睏意、移動與讓路。動作多長、轉向哪裡、走多快看每隻的動作資料（沒有那個動作時馬上算播完；循環的動作不會播完）。睏意照在做什麼增減，打瞌睡、睡覺時算好什麼時候醒（等那個動作播完一個循環）。床位先到先選；上下床照分段的位移算位置與離地高度，落地的格子被佔住就停在床邊等（ADR 0011）。被點時照每隻的 `InteractionConfig` 挑反應（背對嚇一跳、看得到臉歪頭；亂數用這裡的），記著耐心、欠不欠一次開心哈囉（離上一次點多久由外面送進來）、播完當下的動作後要接著播的反應（不耐煩、醒來後的開心哈囉）。固定節拍每秒 30 次；事件排進佇列、節拍開頭依序處理；回報播完、走到並交給狀態機，回到待機就問閒晃；交出快照與輸出事件；沒東西在動時可以直接跳過節拍。 |
-| [SimulationSnapshot.swift](../ios/PenguinFamily/Simulation/SimulationSnapshot.swift) | 每個節拍交出的快照：台上每一隻在哪、面向哪、在做什麼（站著、播動作從什麼時候開始、停在動作的第幾秒、移動走了幾秒）、離地多高、在哪件家具上、有哪些屬性（睏意、耐心：某一刻的值、每秒變多少、門檻線，給屬性條往前推算），還要不要跑、何時醒來。不含畫面的東西。 |
+| [SimulationSnapshot.swift](../ios/PenguinFamily/Simulation/SimulationSnapshot.swift) | 每個節拍交出的快照：台上每一隻在哪、面向哪、在做什麼（站著、播動作從什麼時候開始、停在動作的第幾秒、移動走了幾秒）、離地多高、在哪件家具上、有哪些屬性（睏意、耐心：某一刻的值、每秒變多少、門檻線，給屬性條往前推算）、已經排定接下來會播的動作（例如走去床邊時是上床、睡覺，ADR 0012），還要不要跑、何時醒來。不含畫面的東西。 |
 | [SimulationRunner.swift](../ios/PenguinFamily/Simulation/SimulationRunner.swift) | 驅動模擬：開一條執行緒照真實時間跑節拍；沒東西在動時跳過、睡到排定的時間或有事件進來，落後太多時丟掉時間；用 `Mutex` 交接事件與最近兩份快照，輸出事件依序轉回主執行緒、樣子變了叫醒遊戲迴圈；畫的時間晚一個節拍；真實時間對到的模擬時間（屬性條用）。驗收用的啟動參數讓每個節拍故意變慢。 |
 | [SeededRandom.swift](../ios/PenguinFamily/Simulation/SeededRandom.swift) | 固定種子的亂數（SplitMix64），讓模擬的結果固定。 |
 
@@ -128,7 +128,7 @@ App 分四塊，資料只往一個方向流（ADR 0008）：
 | [VectorPackParityTests.swift](../ios/PenguinFamilyTests/VectorPackParityTests.swift) | 拿真實角色包比對：App 照那隻自己的 `motion.json` 播（和畫面準備相同的找法），哈囉、斜向四個方向的慢與快、坐下、打瞌睡、自己醒來、驚醒揉眼睛、上床、睡覺、被點醒、睡飽，每個關鍵影格上每個部件的矩陣、要畫哪些部件、每個特效的矩陣與透明度和 `vector.js` 的算式相同，兩格中間不超過容許的差；沒有角色包時自動跳過。 |
 | [CharacterDisplayTests.swift](../ios/PenguinFamilyTests/CharacterDisplayTests.swift) | 每隻帶自己的動作與閒晃（沒帶、壞掉或對不上造型時是 nil）、顏色、找角色包、名單（幾隻、順序、物種；第 1 版；名單壞掉時用預設的一家）、灰色剪影只有正面。 |
 | [DozeTests.swift](../ios/PenguinFamilyTests/DozeTests.swift) | 打瞌睡：睏意的增減與上下限、狀態機（坐下、打瞌睡、自己醒來、被點驚醒）、閒晃照睏意與機率決定（越睏機率越高）、醒來後的冷卻、睏意資料的檢查；模擬裡從坐下到醒來、等循環結束才醒（醒來時略低於 `wakeBelow`）、只有打瞌睡的循環在降、被點驚醒、走路時睏得快、沒有打瞌睡的動作不打瞌睡、除錯的加睏意。 |
-| [SleepTests.swift](../ios/PenguinFamilyTests/SleepTests.swift) | 去床上睡（ADR 0011）：狀態機（上床、睡覺、被點醒、睡飽，上下床途中被點不理）、閒晃照睏意決定（90 有 50%、100 一定去）、走到最近的空床位、沒有床位時打瞌睡；箱庭床位的檢查；分段的動作與位移的讀檔與檢查、每段用自己的造型；姿勢的造型（影子、觸控範圍、替身、貼圖用量）；模擬裡上床躺進床位、睡飽等循環結束、只醒被點的那隻、先到先選、床滿了、走去床邊被點、落地的格子被佔住就等、沒有睡覺的動作不去睡；畫面準備裡畫在床前面、床尾的畫在前面、影子先畫、離地高度內插、停住再接著播、用觸控範圍點；拿真實角色包從上床跑到繪製清單（沒有時跳過）。 |
+| [SleepTests.swift](../ios/PenguinFamilyTests/SleepTests.swift) | 去床上睡（ADR 0011）：狀態機（上床、睡覺、被點醒、睡飽，上下床途中被點不理）、閒晃照睏意決定（90 有 50%、100 一定去）、走到最近的空床位、沒有床位時打瞌睡；箱庭床位的檢查；分段的動作與位移的讀檔與檢查、每段用自己的造型；姿勢的造型（影子、觸控範圍、替身、貼圖用量）；模擬裡上床躺進床位、睡飽等循環結束、只醒被點的那隻、先到先選、床滿了、走去床邊被點、落地的格子被佔住就等、沒有睡覺的動作不去睡；畫面準備裡畫在床前面、床尾的畫在前面、影子先畫、離地高度內插、停住再接著播、用觸控範圍點；姿勢用到才畫（ADR 0012）：快照列出走去床邊後要播的動作、繪製清單先列出要用的躺姿；拿真實角色包從上床跑到繪製清單（沒有時跳過）。 |
 | [EffectLibraryTests.swift](../ios/PenguinFamilyTests/EffectLibraryTests.swift) | 共用特效：App 裡的 `effects.json` 有打瞌睡用到的特效、每個都畫得出來；壞掉的資料擋下來。 |
 | [CharacterBehaviorTests.swift](../ios/PenguinFamilyTests/CharacterBehaviorTests.swift) | 狀態機的轉換（含移動中被點：哈囉完接著走）、同樣的意圖連續兩次。 |
 | [MeterTests.swift](../ios/PenguinFamilyTests/MeterTests.swift) | 角色的屬性條：快照照每隻的資料列出睏意、耐心與門檻線（沒有資料的不列、沒有睡覺就沒有那條線）；往前推算的值和模擬算的一樣（耐心回升、打瞌睡時睏意下降）；值不超出範圍；模擬時間的換算。 |
@@ -139,8 +139,8 @@ App 分四塊，資料只往一個方向流（ADR 0008）：
 | [EventLogTests.swift](../ios/PenguinFamilyTests/EventLogTests.swift) | 事件紀錄，每個測試用自己的記憶體資料庫；寫入不在主執行緒。 |
 | [SimulationTests.swift](../ios/PenguinFamilyTests/SimulationTests.swift) | 模擬（時間用節拍數換算）：上台與下台、各自的哈囉、沒有那個動作時馬上播完、動作資料決定轉向哪裡、每次點擊都記、移動（速度、轉角、快步、各自的動作資料、到不了）、移動中被點停下再接著走、從半路找路、站著、讓路（繞開、等了再繞、放棄、迎面）、一起閒晃 5 分鐘不相撞、同樣的種子與事件結果相同、沒事時跳過節拍。 |
 | [RoomTests.swift](../ios/PenguinFamilyTests/RoomTests.swift) | 房間擺放檢查、等角換算、背景與家具的多邊形（凸的、外框往外推）、前後順序、灰色剪影站在腳底上。 |
-| [VectorRigTests.swift](../ios/PenguinFamilyTests/VectorRigTests.swift) | 向量角色包的讀檔與檢查（部件叫什麼都可以）、部件照姿勢動（以轉軸旋轉、縮放，再位移；沒列到的在原位）、斜向與翻轉（翻轉以腳底為軸、用來源的姿勢）、部件畫成貼圖的顏色、外框與裁切、平常藏起來與不描外框的部件、特效在翻轉的方向只翻位置、替身（形狀不變、整隻塗灰）、角色包一起載入，用手寫的 20×20 假角色，永遠會跑。 |
-| [VectorMemoryBudgetTests.swift](../ios/PenguinFamilyTests/VectorMemoryBudgetTests.swift) | 記憶體預算：照名單載入的一家，向量貼圖（缺角色包的話，那隻算替身）在螢幕 3 倍的手機上（含 mipmap）不能超過 50MB，用真實角色包算；超過就失敗，先和作者討論怎麼省。沒有角色包時自動跳過。貼圖最多照 2 倍準備。 |
+| [VectorRigTests.swift](../ios/PenguinFamilyTests/VectorRigTests.swift) | 向量角色包的讀檔與檢查（部件叫什麼都可以）、部件照姿勢動（以轉軸旋轉、縮放，再位移；沒列到的在原位）、斜向與翻轉（翻轉以腳底為軸、用來源的姿勢）、部件畫成貼圖的範圍、顏色、單色的外框與裁切、平常藏起來與不描外框的部件、特效在翻轉的方向只翻位置、替身（形狀不變、整隻塗灰）、角色包一起載入，用手寫的 20×20 假角色，永遠會跑。 |
+| [VectorMemoryBudgetTests.swift](../ios/PenguinFamilyTests/VectorMemoryBudgetTests.swift) | 記憶體預算（ADR 0012）：照名單載入的一家，同時留著的向量貼圖（每隻所有方向加上最大的兩個姿勢，含 mipmap；缺角色包的話，那隻算替身）不能超過 50MB，用真實角色包算；超過就失敗，先和作者討論怎麼省。沒有角色包時自動跳過。多幾個姿勢不增加同時留著的用量；貼圖每支手機一樣（每單位 9 個像素）。 |
 | [RoomPathTests.swift](../ios/PenguinFamilyTests/RoomPathTests.swift) | 站得上去的格子、每一段的方向、直線、轉彎最少、繞過沙發、每次同一條路、到不了的情況、屋內每塊地板都走得到、避開別隻的格子；幾步遠和找路相同、家具與窗戶旁邊站哪裡、別隻四周站哪裡。 |
 | [RoomCameraTests.swift](../ios/PenguinFamilyTests/RoomCameraTests.swift) | 鏡頭範圍、左上角不對齊像素、慢慢靠近。 |
 | [RoomZoomTests.swift](../ios/PenguinFamilyTests/RoomZoomTests.swift) | 縮放範圍、不吸附、手指下那一點不動。 |
