@@ -45,6 +45,9 @@ nonisolated struct FurnitureSlot: Equatable, Sendable {
     let edge: TilePosition
     /// 上來前站的、下來後落地的格子，依偏好排；第一個被佔住就用下一個。
     let entries: [Tile]
+    /// 躺在這裡的會揍到同一件家具的第幾個床位的同伴（ADR 0013）；nil 不會揍人。
+    /// 揍人的動作揮的是靠牆那隻手，所以只標在同伴在牠靠牆那一側的床位。
+    var reaches: Int? = nil
 }
 
 /// 箱庭裡的一個家具位置：第幾件家具的第幾個。
@@ -106,8 +109,9 @@ nonisolated struct RoomLayout: Equatable, Sendable {
             Furniture(kind: .bed, footprint: TileRect(x: 0, y: 1, width: 3, height: 3), height: 10, slots: [
                 FurnitureSlot(position: TilePosition(i: 1.85, j: 2), edge: TilePosition(i: 2.6, j: 2),
                               entries: [Tile(i: 3, j: 1), Tile(i: 3, j: 2)]),
+                // 只有靠鏡頭的床位會揍人（作者 2026-11-30 決定）：靠牆那個床位揮出去的手會被前面那隻擋住
                 FurnitureSlot(position: TilePosition(i: 1.85, j: 3.45), edge: TilePosition(i: 2.6, j: 3.45),
-                              entries: [Tile(i: 3, j: 3), Tile(i: 3, j: 2)]),
+                              entries: [Tile(i: 3, j: 3), Tile(i: 3, j: 2)], reaches: 0),
             ]),
             Furniture(kind: .sofa, footprint: TileRect(x: 7, y: 6, width: 1, height: 3), height: 12),
             Furniture(kind: .storageBox, footprint: TileRect(x: 0, y: 10, width: 1, height: 1), height: 14),

@@ -8,12 +8,14 @@ import os
 /// 角色沒有的動作不挑；一個都沒有時照舊哈囉。
 ///
 /// ```
-/// { "version": 1,
+/// { "version": 2,
 ///   "reactions": { "facingOwner": [{ "motions": ["tiltLeft", "tiltRight"], "weight": 1 }],
 ///                  "facingAway": [{ "motions": ["startle"], "weight": 1 }] },
 ///   "greeting": { "motion": "happyHello", "afterHours": 4 },
-///   "patience": { "motion": "annoyed", "max": 100, "perTap": 25, "recoverPerSecond": 5, "below": 20 } }
+///   "patience": { "motion": "annoyed", "max": 100, "perTap": 25, "recoverPerSecond": 5, "below": 20 },
+///   "asleep": { "wakeChance": 0.2, "dozing": "dozeBumped" } }
 /// ```
+/// 第 1 版沒有 `asleep`，也讀得懂。
 /// 閒著（待機、站著、走路中）被點時，依序：
 /// 1. 背對主人（左後、右後）：從 `reactions.facingAway` 挑，連開心哈囉都排在後面（作者 2026-11-27 決定）。
 ///    這一下照樣扣耐心；點下去時耐心已經低於門檻，就直接播不耐煩、不播背對的反應。欠著的開心哈囉留到下一次。
@@ -24,8 +26,17 @@ import os
 ///    平常的反應播放中沒有回應的點也扣（那一下已經低於門檻就等播完再不耐煩）；醒來、開心哈囉、不耐煩、上下床時的點不扣。
 /// 4. 其他：從 `reactions.facingOwner` 依 `weight` 挑一組，組裡的動作再隨機挑一個（例如歪頭每次隨機歪一邊）。
 /// `facingAway` 可以是空的（背對時也照 2～4）。
+///
+/// 睡著時被點（第 2 版的 `asleep`，可以不寫；不寫就照舊一點就醒；作者 2026-12-01 決定）：
+/// - 每一下都扣耐心。點下去時耐心已經低於門檻：一定醒，醒來後播不耐煩（被吵醒）。
+/// - 不然有 `wakeChance`（0～1）的機率醒；沒醒就播那個睡姿的被揍到（跳一下、冒「!」、睜圓眼，ADR 0013），播完接著睡。
+///   正在播被揍到、揍人時沒醒就不另外反應。沒有被揍到的動作時照舊醒。
+/// - 打瞌睡也照這個規則（作者 2026-12-01 決定）：沒醒就播 `dozing`（坐著被嚇到），播完接著打瞌睡；不寫或沒有這個動作時照舊一點就醒。
+///   坐下途中被點照舊一點就醒。
 nonisolated struct InteractionConfig: Decodable, Equatable, Sendable {
-    static let supportedVersion = 1
+    static let supportedVersion = 2
+    /// 讀得懂的版本：第 1 版沒有 `asleep`。
+    static let readableVersions = 1...2
 
     /// 一組反應：依權重挑到這組時，組裡的動作隨機挑一個。
     struct Reaction: Decodable, Equatable, Sendable {
@@ -47,6 +58,14 @@ nonisolated struct InteractionConfig: Decodable, Equatable, Sendable {
         var afterSeconds: Double { afterHours * 3600 }
     }
 
+    /// 睡著時被點（第 2 版）。
+    struct Asleep: Decodable, Equatable, Sendable {
+        /// 被點一下醒來的機率（0～1）。
+        var wakeChance: Double
+        /// 打瞌睡時沒醒播的動作（坐著被嚇到）；nil 打瞌睡時照舊一點就醒。
+        var dozing: String? = nil
+    }
+
     struct PatienceConfig: Decodable, Equatable, Sendable {
         var motion: String
         var max: Double
@@ -59,6 +78,7 @@ nonisolated struct InteractionConfig: Decodable, Equatable, Sendable {
     var reactions: Reactions
     var greeting: Greeting? = nil
     var patience: PatienceConfig? = nil
+    var asleep: Asleep? = nil
 
     static func decode(_ data: Data) throws -> InteractionConfig {
         let config = try JSONDecoder().decode(InteractionConfig.self, from: data)
@@ -68,7 +88,9 @@ nonisolated struct InteractionConfig: Decodable, Equatable, Sendable {
 
     /// 檢查數字合不合理；不合理時丟出 `InteractionConfigError`，說明是哪個欄位。
     func validate() throws {
-        guard version == Self.supportedVersion else { throw InteractionConfigError.unsupportedVersion(version) }
+        guard Self.readableVersions.contains(version) else { throw InteractionConfigError.unsupportedVersion(version) }
+        if let asleep, !(0...1).contains(asleep.wakeChance) { throw InteractionConfigError.invalid("asleep.wakeChance") }
+        if let dozing = asleep?.dozing, dozing.isEmpty { throw InteractionConfigError.invalid("asleep.dozing") }
         guard reactions.facingOwner.contains(where: { $0.weight > 0 }) else { throw InteractionConfigError.invalid("reactions.facingOwner") }
         for (name, list) in [("facingOwner", reactions.facingOwner), ("facingAway", reactions.facingAway)] {
             for (i, reaction) in list.enumerated() {

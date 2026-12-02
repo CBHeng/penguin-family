@@ -7,7 +7,7 @@ import os
 /// 公開 repo 的 `Resources/wander.json` 是預設，給沒有角色包、或角色包沒帶這個檔的那隻。數字在實機上調。
 /// 秒數、格數都寫成範圍 `[最少, 最多]`，每次在範圍裡隨機挑。
 ///
-/// - `version`：格式版本，目前是 4。第 1 版的 `pace` 寫成 `walk`、`trot`（企鵝的慢走、小跑），也讀得懂；第 2 版沒有 `sleepiness`；
+/// - `version`：格式版本，目前是 5。第 1 版的 `pace` 寫成 `walk`、`trot`（企鵝的慢走、小跑），也讀得懂；第 2 版沒有 `sleepiness`；
 ///   第 3 版沒有 `sleepiness.sleep`。
 /// - `pace`：移動時慢（`slow`）、快（`fast`）的權重，不分物種（ADR 0009）。平常慢，偶爾快。
 /// - `breaks`（可以不寫）：路長的時候，每走 `everyTiles` 格停一下，停 `seconds` 秒（「走幾步就停一下」）。
@@ -30,9 +30,15 @@ import os
 ///     （最多低一個循環降的量）；
 ///     醒來（自己醒或被點醒）後 `cooldown` 秒內不再打瞌睡。
 ///   - `sleep`（第 4 版，可以不寫；不寫就不會去床上睡，ADR 0011）：去床上睡。欄位和 `doze` 相同；先看要不要睡覺，
-///     沒有才看要不要打瞌睡。沒有空的床位時不去。
+///     沒有才看要不要打瞌睡。沒有空的床位時不去。第 5 版（ADR 0013）另外可以寫，都可以不寫：
+///     - `poses`：睡著後會換的睡姿，每個是 `{ "motion": 睡姿的動作, "bumped": 這個睡姿被揍到的動作, "nudged": 被點沒醒的動作, "weight": 權重 }`。
+///       `nudged`（作者 2026-12-01：被點時身體不跳不抖）可以不寫，不寫時被點沒醒也播 `bumped`。
+///       上床後一律先仰睡（`sleep`）；不寫就只有仰睡、不換。角色沒有那個動作的不挑。
+///     - `switchSeconds`：睡一個睡姿多久後翻身（範圍裡隨機挑），時間到了等這個循環播完才換（作者 2026-12-01 決定）。有 `poses` 時一定要寫。
+///     - `kick`：翻身時改成揍到同伴：`{ "motion": 揍人的動作, "then": 揍完睡的睡姿, "chance": 機率 }`。
+///       只有床位標了揍得到誰（`FurnitureSlot.reaches`）的那隻會揍，同伴要在睡（作者 2026-11-30 決定）。
 nonisolated struct WanderConfig: Decodable, Equatable, Sendable {
-    static let supportedVersion = 4
+    static let supportedVersion = 5
 
     enum Kind: String, Decodable, Sendable {
         case visit, stroll, zoneOut, lookAround, stayClose
@@ -74,6 +80,22 @@ nonisolated struct WanderConfig: Decodable, Equatable, Sendable {
 
         /// 打瞌睡或睡覺的數字。
         struct Rest: Decodable, Equatable, Sendable {
+            /// 一個睡姿：睡覺循環的動作、被揍到時播的動作、挑中的權重。
+            struct Pose: Decodable, Equatable, Sendable {
+                var motion: String
+                var bumped: String? = nil
+                var weight: Double
+                /// 被點沒醒時播的動作（身體不跳不抖）；nil 時播 `bumped`。
+                var nudged: String? = nil
+            }
+
+            /// 揍到同伴：揍人的動作、揍完睡哪個睡姿、翻身時改成揍人的機率。
+            struct Kick: Decodable, Equatable, Sendable {
+                var motion: String
+                var then: String
+                var chance: Double
+            }
+
             /// 睏意每多 `every`，機率再加 `add`。
             struct ChanceRise: Decodable, Equatable, Sendable {
                 var every: Double
@@ -86,6 +108,12 @@ nonisolated struct WanderConfig: Decodable, Equatable, Sendable {
             var wakeBelow: Double
             var cooldown: Double
             var chanceRise: ChanceRise? = nil
+            /// 睡著後會換的睡姿（只有 `sleep` 有，第 5 版，ADR 0013）；nil 只有仰睡、不換。
+            var poses: [Pose]? = nil
+            /// 睡一個睡姿多久後翻身（秒）。
+            var switchSeconds: ClosedRange<Double>? = nil
+            /// 翻身時改成揍到同伴；nil 不揍。
+            var kick: Kick? = nil
 
             /// 睏意 `sleepiness` 時去打瞌睡（睡覺）的機率：不到 `above` 是 0；到了是 `chance`，之後每多滿 `every` 再加 `add`，最多 1。
             func chance(at sleepiness: Double) -> Double {
@@ -140,6 +168,22 @@ nonisolated struct WanderConfig: Decodable, Equatable, Sendable {
                     throw WanderConfigError.invalid("sleepiness.\(name).fallPerMinute")
                 }
                 guard rest.cooldown >= 0 else { throw WanderConfigError.invalid("sleepiness.\(name).cooldown") }
+                // 換睡姿（ADR 0013）只給睡覺
+                guard name == "sleep" || (rest.poses == nil && rest.switchSeconds == nil && rest.kick == nil) else {
+                    throw WanderConfigError.invalid("sleepiness.\(name).poses")
+                }
+                if let poses = rest.poses {
+                    guard !poses.isEmpty, poses.allSatisfy({ $0.weight >= 0 && $0.weight.isFinite }),
+                          Set(poses.map(\.motion)).count == poses.count else {
+                        throw WanderConfigError.invalid("sleepiness.\(name).poses")
+                    }
+                    guard let seconds = rest.switchSeconds, seconds.lowerBound > 0, seconds.upperBound.isFinite else {
+                        throw WanderConfigError.invalid("sleepiness.\(name).switchSeconds")
+                    }
+                }
+                if let kick = rest.kick, !(0...1).contains(kick.chance) {
+                    throw WanderConfigError.invalid("sleepiness.\(name).kick")
+                }
             }
         }
         if let breaks {
