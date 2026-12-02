@@ -44,7 +44,10 @@ struct TapReactionTests {
 
     @Test func bundledDefaultIsValid() throws {
         let config = try #require(InteractionConfig.bundled(), "App 裡的 interactions.json 讀不到或不合理")
-        #expect(config == Self.config)
+        var expected = Self.config
+        expected.version = 2
+        expected.asleep = .init(wakeChance: 0.2, dozing: "dozeBumped")              // 睡著時被點 20% 會醒，打瞌睡沒醒就嚇一跳（作者 2026-12-01 決定）
+        #expect(config == expected)
     }
 
     @Test func numbersMustMakeSense() {
@@ -59,7 +62,9 @@ struct TapReactionTests {
             }
         }
         #expect(problem { _ in } == nil)
-        #expect(problem { $0.version = 2 } == .unsupportedVersion(2))
+        #expect(problem { $0.version = 3 } == .unsupportedVersion(3))
+        #expect(problem { $0.asleep = .init(wakeChance: 1.5) } == .invalid("asleep.wakeChance"))
+        #expect(problem { $0.version = 2; $0.asleep = .init(wakeChance: 0) } == nil)
         #expect(problem { $0.reactions.facingOwner = [] } == .invalid("reactions.facingOwner"))
         #expect(problem { $0.reactions.facingOwner[0].weight = 0 } == .invalid("reactions.facingOwner"))
         #expect(problem { $0.reactions.facingOwner[0].motions = [] } == .invalid("reactions.facingOwner[0].motions"))
@@ -81,6 +86,13 @@ struct TapReactionTests {
           "patience": { "motion": "annoyed", "max": 100, "perTap": 25, "recoverPerSecond": 5, "below": 20 } }
         """
         #expect(try InteractionConfig.decode(Data(json.utf8)) == Self.config)
+        // 第 2 版多了睡著時被點醒的機率
+        var second = Self.config
+        second.version = 2
+        second.asleep = .init(wakeChance: 0.2)
+        let json2 = json.replacingOccurrences(of: "\"version\": 1", with: "\"version\": 2")
+            .replacingOccurrences(of: "\"below\": 20 } }", with: "\"below\": 20 }, \"asleep\": { \"wakeChance\": 0.2 } }")
+        #expect(try InteractionConfig.decode(Data(json2.utf8)) == second)
         #expect(throws: InteractionConfigError.invalid("patience.below")) {
             try InteractionConfig.decode(Data(json.replacingOccurrences(of: "\"below\": 20", with: "\"below\": 0").utf8))
         }

@@ -224,7 +224,7 @@ struct MotionClipTests {
         #expect(problem("[[0, 1], [0.5, 0]]", "[[0, 1], [0.5, 2]]") is DecodingError)
         #expect(problem("[[0, 1], [0.5, 0]]", "[[0.5, 1], [0.2, 0]]") as? CharacterMotionsError == .invalid("wakeStartled.front.visible.eyesClosed"))
         #expect(problem("\"cycle\": 2,", "") is DecodingError)                       // 沒有 duration 也沒有 cycle
-        #expect(problem("\"version\": 3", "\"version\": 5") as? CharacterMotionsError == .unsupportedVersion(5))
+        #expect(problem("\"version\": 3", "\"version\": 6") as? CharacterMotionsError == .unsupportedVersion(6))
         // 顯示時間表用到造型沒有的部件：對不上
         let motions = try? Self.motions(Self.v3JSON)
         #expect(motions?.problem(with: try VectorRigTests.rig()) == "doze.front.visible.eyesClosed")

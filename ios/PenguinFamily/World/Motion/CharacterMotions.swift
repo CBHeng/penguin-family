@@ -6,13 +6,15 @@ import Foundation
 /// App 只照片段播，不分物種：加一種動物、加一個動作都不用改程式。每隻各一份（作者 2026-11-19 決定），
 /// 改一隻不影響另一隻。模擬讀動作的長度、播的時候轉向哪裡、一秒走幾格；畫面準備讀某一刻每個部件的樣子。
 ///
-/// 格式（第 4 版，ADR 0011；第 2、3 版也讀得懂：第 2 版沒有循環的動作，片段也沒有換部件與特效；第 3 版沒有姿勢與分段）：
+/// 格式（第 5 版，ADR 0013；第 2～4 版也讀得懂：第 2 版沒有循環的動作，片段也沒有換部件與特效；第 3 版沒有姿勢與分段；
+/// 第 4 版沒有事件標記）：
 /// ```
-/// { "version": 4,
+/// { "version": 5,
 ///   "motions": { "hello": { "duration": 2.8, "facing": "front", "clips": { "front": <片段> } },
 ///                "doze": { "cycle": 9, "clips": { "front": <片段>, "frontLeft": <片段>, "backLeft": <片段> } },
 ///                "sleep": { "cycle": 8, "look": "lieBack", "clips": { "lieBack": <片段> } },
-///                "climbIn": { "stages": [{ "look": "backLeft", "duration": 1, "clip": <片段>, "travel": <位移> }, ...] } },
+///                "climbIn": { "stages": [{ "look": "backLeft", "duration": 1, "clip": <片段>, "travel": <位移> }, ...] },
+///                "kick": { "duration": 1.2, "look": "lieSpread", "clips": { "lieSpread": <片段> }, "cues": { "hit": 0.45 } } },
 ///   "gaits": { "slow": { "tilesPerSecond": 0.5, "cycle": 1, "clips": { "frontLeft": <片段>, "backLeft": <片段> } },
 ///              "fast": { ... } } }
 /// ```
@@ -23,11 +25,13 @@ import Foundation
 /// - 動作寫了 `look`（ADR 0011）：不管面向哪裡，都用那個造型（例如躺著的姿勢）播。
 /// - 動作寫了 `stages`（ADR 0011）：分段依序播，每段用自己的造型（`look`，方向或姿勢的名稱）與片段，可以帶位移（`Travel`）；
 ///   段與段之間直接切換。片段是畫好的方向的座標，`look` 是翻轉的方向時由造型翻轉。
+/// - 一次性的動作可以寫 `cues`（ADR 0013）：事件標記的名稱 → 第幾秒。模擬播到那一刻送出事件（例如揍到同伴的 `hit`），
+///   標記的意思由模擬決定，動作資料只說什麼時候。
 /// - 步態的 `cycle` 是片段一個循環幾秒；沒有片段的方向（例如只有正面的造型）照速度平移、不動手腳。
 nonisolated struct CharacterMotions: Equatable, Sendable {
-    static let supportedVersion = 4
-    /// 讀得懂的版本：第 2 版（ADR 0009）、第 3 版（ADR 0010）與第 4 版（ADR 0011）。
-    static let readableVersions = 2...4
+    static let supportedVersion = 5
+    /// 讀得懂的版本：第 2 版（ADR 0009）、第 3 版（ADR 0010）、第 4 版（ADR 0011）與第 5 版（ADR 0013）。
+    static let readableVersions = 2...5
 
     /// 去床上睡要的動作（ADR 0011）：少一個就不會去睡，只打瞌睡。
     static let sleepMotions = ["climbIn", "sleep", "wakeTapped", "wakeRested"]
@@ -46,9 +50,14 @@ nonisolated struct CharacterMotions: Equatable, Sendable {
         var look: String? = nil
         /// 分段的動作（ADR 0011）依序播的每一段；不分段的是空的。
         var stages: [Stage] = []
+        /// 事件標記（ADR 0013）：名稱 → 第幾秒；只有一次性的動作有。
+        var cues: [String: Double] = [:]
 
         /// 一直循環、不會播完。
         var loops: Bool { cycle != nil }
+
+        /// 指定要用的造型（姿勢與分段的每一段，ADR 0011）；照面向播的不列。render 照它先準備姿勢的貼圖（ADR 0012）。
+        var looks: [String] { (look.map { [$0] } ?? []) + stages.map(\.look) }
 
         /// 第 `t` 秒（從開始播算起）的樣子：一次性的停在兩端，循環的接回開頭，分段的看那一刻在哪一段。
         /// 造型沒有這個方向或姿勢、或這個方向沒有片段時是 nil。
@@ -188,6 +197,11 @@ nonisolated struct CharacterMotions: Equatable, Sendable {
             guard motion.duration.isFinite, motion.duration > 0 else { throw CharacterMotionsError.invalid("\(name).duration") }
             if let cycle = motion.cycle, !(cycle.isFinite && cycle > 0) { throw CharacterMotionsError.invalid("\(name).cycle") }
             if !motion.stages.isEmpty, motion.loops || !motion.clips.isEmpty { throw CharacterMotionsError.invalid("\(name).stages") }
+            // 事件標記只給一次性的動作，時間在動作裡面
+            for (cue, time) in motion.cues.sorted(by: { $0.key < $1.key })
+            where motion.loops || !(time.isFinite && time >= 0 && time <= motion.duration) {
+                throw CharacterMotionsError.invalid("\(name).cues.\(cue)")
+            }
             for (i, stage) in motion.stages.enumerated() {
                 let label = "\(name).stages[\(i)]"
                 guard stage.duration.isFinite, stage.duration > 0 else { throw CharacterMotionsError.invalid("\(label).duration") }
@@ -255,7 +269,7 @@ nonisolated extension CharacterMotions: Decodable {
 }
 
 nonisolated extension CharacterMotions.Motion: Decodable {
-    private enum CodingKeys: String, CodingKey { case duration, facing, clips, cycle, look, stages }
+    private enum CodingKeys: String, CodingKey { case duration, facing, clips, cycle, look, stages, cues }
 
     /// 循環的動作可以只寫 `cycle`，這時 `duration` 等於它；分段的不寫，是每一段加起來。
     init(from decoder: Decoder) throws {
@@ -272,7 +286,8 @@ nonisolated extension CharacterMotions.Motion: Decodable {
                   clips: try c.decodeIfPresent([String: MotionClip].self, forKey: .clips) ?? [:],
                   cycle: cycle,
                   look: try c.decodeIfPresent(String.self, forKey: .look),
-                  stages: stages)
+                  stages: stages,
+                  cues: try c.decodeIfPresent([String: Double].self, forKey: .cues) ?? [:])
     }
 }
 

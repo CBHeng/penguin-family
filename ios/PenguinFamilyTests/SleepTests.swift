@@ -10,20 +10,20 @@ struct SleepTests {
 
     @Test func climbsInSleepsAndGetsUpRested() {
         #expect(DozeTests.intents([.sleepRequested, .motionFinished, .motionFinished, .sleepEnded, .motionFinished])
-                == [.climbIn, .sleep, .sleep, .wakeRested, .idle])
+                == [.climbIn, .firstSleep, .firstSleep, .wakeRested, .idle])
     }
 
     @Test func tapWakesASleeperButIsIgnoredWhileClimbing() {
         // 上床、下床途中被點不理（作者 2026-11-24 決定）
         #expect(DozeTests.intents([.sleepRequested, .ownerTapped, .motionFinished, .ownerTapped, .ownerTapped, .motionFinished])
-                == [.climbIn, .climbIn, .sleep, .wakeTapped, .wakeTapped, .idle])
-        #expect(DozeTests.intents([.sleepRequested, .motionFinished, .sleepEnded, .ownerTapped]) == [.climbIn, .sleep, .wakeRested, .wakeRested])
+                == [.climbIn, .climbIn, .firstSleep, .wakeTapped, .wakeTapped, .idle])
+        #expect(DozeTests.intents([.sleepRequested, .motionFinished, .sleepEnded, .ownerTapped]) == [.climbIn, .firstSleep, .wakeRested, .wakeRested])
     }
 
     @Test func aSleeperTakesNoOtherRequests() {
         #expect(DozeTests.intents([.sleepRequested, .motionFinished, .dozeRequested, .dozeEnded, .sleepRequested,
                                    .moveRequested(to: Tile(i: 1, j: 1), pace: .slow)])
-                == [.climbIn, .sleep, .sleep, .sleep, .sleep, .sleep])
+                == [.climbIn, .firstSleep, .firstSleep, .firstSleep, .firstSleep, .firstSleep])
         #expect(DozeTests.intents([.sleepEnded]) == [.idle])
     }
 
@@ -195,7 +195,7 @@ struct SleepTests {
                 return error as? CharacterMotionsError
             }
         }
-        #expect(problem("\"version\": 4", "\"version\": 5") == .unsupportedVersion(5))
+        #expect(problem("\"version\": 4", "\"version\": 6") == .unsupportedVersion(6))
         #expect(problem("[0.5, 0.5, 5], [1, 1, 0]", "[0.5, 0.5, 5], [1, 0.9, 0]") == .invalid("climbIn.stages[0].travel"))   // 沒走到底
         #expect(problem("[0.5, 0.5, 5], [1, 1, 0]", "[0.5, 0.5, 5], [2, 1, 0]") == .invalid("climbIn.stages[0].travel"))     // 超過那一段
         #expect(problem("\"look\": \"lie\", \"duration\": 0.5", "\"look\": \"lie\", \"duration\": 0") == .invalid("climbIn.stages[2].duration"))
@@ -262,7 +262,7 @@ struct SleepTests {
         DozeTests.run(&sim, until: 1.5)
         #expect(Self.near(Self.character(sim)?.position, TilePosition(i: (slot.edge.i + slot.position.i) / 2, j: 3.45)))
         DozeTests.run(&sim, until: 2.6)
-        #expect(Self.intent(sim) == .sleep)
+        #expect(Self.intent(sim) == .firstSleep)
         #expect(Self.near(Self.character(sim)?.position, slot.position) && Self.character(sim)?.height == 10)
         guard case .motion(.sleep, _)? = Self.character(sim)?.activity else {
             Issue.record("快照沒有在睡覺")
@@ -274,7 +274,7 @@ struct SleepTests {
         // 從 100 降到 80 要 20 秒（每秒 1），剛好 10 個循環
         var sim = Self.simulation([Tile(i: 3, j: 3)], wander: [Self.config()])
         DozeTests.run(&sim, until: 2.5 + 19.8)
-        #expect(Self.intent(sim) == .sleep)
+        #expect(Self.intent(sim) == .firstSleep)
         DozeTests.run(&sim, until: 2.5 + 20.2)
         #expect(Self.intent(sim) == .wakeRested)
         DozeTests.run(&sim, until: 2.5 + 20.2 + 3.1)
@@ -286,13 +286,13 @@ struct SleepTests {
     @Test func tapWakesOnlyTheTappedOne() throws {
         var sim = Self.simulation([Tile(i: 3, j: 1), Tile(i: 3, j: 3)], wander: [Self.config(), Self.config()])
         DozeTests.run(&sim, until: 4)
-        #expect(Self.intent(sim, 0) == .sleep && Self.intent(sim, 1) == .sleep)
+        #expect(Self.intent(sim, 0) == .firstSleep && Self.intent(sim, 1) == .firstSleep)
         sim.send(.ownerTapped(Self.ids[0], at: .now))
         _ = sim.step()
-        #expect(Self.intent(sim, 0) == .wakeTapped && Self.intent(sim, 1) == .sleep)
+        #expect(Self.intent(sim, 0) == .wakeTapped && Self.intent(sim, 1) == .firstSleep)
         #expect(Self.character(sim, 0)?.facing == .front)
         DozeTests.run(&sim, until: 8)
-        #expect(Self.character(sim, 0)?.support == nil && Self.intent(sim, 1) == .sleep)
+        #expect(Self.character(sim, 0)?.support == nil && Self.intent(sim, 1) == .firstSleep)
         #expect(try #require(sim.sleepiness(of: Self.ids[0])) > 90)                   // 還很睏，冷卻中不會馬上又去睡
         #expect(Self.intent(sim, 0) == .stand(facing: nil, seconds: 5))
     }
@@ -301,7 +301,7 @@ struct SleepTests {
     @Test func firstToArrivePicksTheBedAndTheOtherTakesWhatIsLeft() throws {
         var sim = Self.simulation([Tile(i: 4, j: 3), Tile(i: 8, j: 3)], wander: [Self.config(wakeBelow: 1), Self.config(wakeBelow: 1)])
         DozeTests.run(&sim, until: 30)
-        #expect(Self.intent(sim, 0) == .sleep && Self.intent(sim, 1) == .sleep)
+        #expect(Self.intent(sim, 0) == .firstSleep && Self.intent(sim, 1) == .firstSleep)
         #expect(Self.near(Self.character(sim, 0)?.position, RoomLayout.indoor.slot(Self.slots[1]).position))
         #expect(Self.near(Self.character(sim, 1)?.position, RoomLayout.indoor.slot(Self.slots[0]).position))
     }
@@ -310,7 +310,7 @@ struct SleepTests {
         var sim = Self.simulation([Tile(i: 3, j: 1), Tile(i: 3, j: 3), Tile(i: 8, j: 8)],
                                   wander: [Self.config(wakeBelow: 1), Self.config(wakeBelow: 1), Self.config(doze: 1, cooldown: 0)])
         DozeTests.run(&sim, until: 20)
-        #expect(Self.intent(sim, 0) == .sleep && Self.intent(sim, 1) == .sleep)
+        #expect(Self.intent(sim, 0) == .firstSleep && Self.intent(sim, 1) == .firstSleep)
         #expect([.sitDown, .doze].contains(Self.intent(sim, 2)))
     }
 
@@ -325,7 +325,7 @@ struct SleepTests {
         _ = sim.step()
         #expect(Self.intent(sim) == .hello)
         DozeTests.run(&sim, until: 30)
-        #expect(Self.intent(sim) == .sleep)
+        #expect(Self.intent(sim) == .firstSleep)
     }
 
     /// 下床時落地的格子都被佔住：停在床邊等，空出來再跳下去。
@@ -333,7 +333,7 @@ struct SleepTests {
         var sim = Self.simulation([Tile(i: 3, j: 3), Tile(i: 9, j: 3), Tile(i: 9, j: 4)],
                                   wander: [Self.config(wakeBelow: 1), Self.config(start: 0, idle: true), Self.config(start: 0, idle: true)])
         DozeTests.run(&sim, until: 4)
-        #expect(Self.intent(sim, 0) == .sleep)
+        #expect(Self.intent(sim, 0) == .firstSleep)
         // 兩個可以落地的格子都站了別隻
         sim.send(.place(Self.ids[1], at: Tile(i: 3, j: 3).center))
         sim.send(.place(Self.ids[2], at: Tile(i: 3, j: 2).center))
@@ -390,11 +390,47 @@ struct SleepFrameTests {
     }
 
     static func sleeping(_ id: CharacterID, slot: Int, at start: Double = 0) -> SimulationSnapshot.Character {
-        .init(id: id, position: slots[slot].position, facing: .backLeft, activity: .motion(.sleep, since: start), height: 10,
+        .init(id: id, position: slots[slot].position, facing: .backLeft, activity: .motion(.firstSleep, since: start), height: 10,
               support: SleepTests.bed)
     }
 
     static func index(_ frame: FrameBuilder.Frame, _ key: DrawKey) -> Int? { frame.sprites.firstIndex { $0.key == key } }
+
+    // MARK: - 姿勢用到才畫（ADR 0012）
+
+    /// 模擬交出已經排定的動作：走去床邊時是上床、睡覺；上床時是睡覺；睡著、待機時沒有。
+    @Test func snapshotListsTheMotionsComingUpOnTheWayToBed() throws {
+        var sim = SleepTests.simulation([Tile(i: 6, j: 6)], wander: [SleepTests.config()])
+        _ = sim.step()
+        guard case .move = SleepTests.intent(sim) else {
+            Issue.record("沒有走去床邊：\(String(describing: SleepTests.intent(sim)))")
+            return
+        }
+        #expect(SleepTests.character(sim)?.upcoming == [.climbIn, .firstSleep])
+        var guardSteps = 0
+        while SleepTests.intent(sim) != .climbIn, guardSteps < 30 * 60 { _ = sim.step(); guardSteps += 1 }
+        #expect(SleepTests.intent(sim) == .climbIn && SleepTests.character(sim)?.upcoming == [.firstSleep])
+        while SleepTests.intent(sim) != .firstSleep, guardSteps < 30 * 120 { _ = sim.step(); guardSteps += 1 }
+        #expect(SleepTests.intent(sim) == .firstSleep && SleepTests.character(sim)?.upcoming == [])
+    }
+
+    /// 畫面準備照正在播與排定的動作列出要用的造型（只列動作指定的造型，例如躺姿；照面向播的不列）。
+    @Test func drawListAsksForThePostureBeforeClimbingIn() throws {
+        let builder = try Self.builder()
+        func wanted(_ character: SimulationSnapshot.Character) -> Set<DrawList.LookKey>? {
+            FrameBuilderTests.build(builder, FrameBuilderTests.snapshot([character])).drawList?.wantedLooks
+        }
+        let id = Self.ids[0], lie: Set = [DrawList.LookKey(id: id, look: "lie")]
+        var walking = SimulationSnapshot.Character(id: id, position: TilePosition(i: 6, j: 6), facing: .backLeft,
+                                                   activity: .moving(.slow, elapsed: 1))
+        #expect(wanted(walking) == [])
+        walking.upcoming = [.climbIn, .firstSleep]
+        // 上床的分段用了左後與躺姿；左後是方向，一樣列出來（render 只照姿勢準備）
+        #expect(wanted(walking) == lie.union([DrawList.LookKey(id: id, look: "backLeft")]))
+        #expect(wanted(Self.sleeping(id, slot: 0)) == lie)
+        let standing = SimulationSnapshot.Character(id: id, position: TilePosition(i: 6, j: 6), facing: .front, activity: .still)
+        #expect(wanted(standing) == [])
+    }
 
     @Test func sleepersAreDrawnOnTheBedAndTheNearOneInFront() throws {
         let builder = try Self.builder()

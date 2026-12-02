@@ -208,26 +208,33 @@ struct VectorRigTests {
         return Array(bitmap.rgba[i..<i + 4])
     }
 
+    /// 某一點（角色畫布的單位）在單色圖（外框、影子，ADR 0012）上蓋住多少。
+    static func coverage(_ bitmap: AlphaBitmap, _ bounds: CGRect, _ ppu: Double, _ x: Double, _ y: Double) -> UInt8 {
+        let px = Int((x - bounds.minX) * ppu), py = Int((y - bounds.minY) * ppu)
+        return bitmap.alpha[py * bitmap.width + px]
+    }
+
     @Test func rasterizesEachPartInDrawOrder() throws {
         let ppu = 4.0
         let parts = VectorRasterizer.rasterize(try Self.rig(), facing: "front", pixelsPerUnit: ppu)
         #expect(parts.map(\.name) == ["body", "arm", "head"])
         let body = parts[0], b = body.bounds
         let outline = try #require(body.outline)
-        // 範圍是整數單位，蓋住外形、外框、每一層（肚子到 y = 20）與 1 單位的邊
-        #expect(b.minX == 2 && b.minY == 8 && b.maxX == 18 && b.maxY == 21)
-        #expect(body.fill.width == 64 && body.fill.height == 52 && outline.width == 64)
+        // 範圍蓋住外形、外框（x 3.25～16.75、y 9.25～18.75）、每一層（肚子到 y = 20），再多 4 個像素，對齊像素格子（ADR 0012）
+        #expect(b.minX == 2.25 && b.minY == 8.25 && b.maxX == 17.75 && b.maxY == 21)
+        #expect(body.fill.width == 62 && body.fill.height == 51 && outline.width == 62 && outline.height == 51)
         // 顏色：身體邊上是藍，肚子是米白；肚子超出身體的部分被裁掉
         #expect(Self.pixel(body.fill, b, ppu, 5, 14) == [0xba, 0xcc, 0xdc, 255])
         #expect(Self.pixel(body.fill, b, ppu, 10, 16) == [0xf6, 0xf0, 0xe2, 255])
         #expect(Self.pixel(body.fill, b, ppu, 10, 18.6)[3] == 0)
         // 好幾組裁切取交集：陰影只在身體與肚子都有的地方
         #expect(Self.pixel(body.fill, b, ppu, 10, 17.3) == [0xe2, 0xd9, 0xc6, 255])
-        // 外框：形狀外面 0.75 單位內是外框色，再外面是透明
-        #expect(Self.pixel(outline, b, ppu, 3.6, 14) == [0x52, 0x5e, 0x70, 255])
-        #expect(Self.pixel(outline, b, ppu, 10, 14) == [0x52, 0x5e, 0x70, 255])
-        #expect(Self.pixel(outline, b, ppu, 3.1, 9.1)[3] == 0)
-        #expect(body.byteCount == 64 * 52 * 4 * 2)
+        // 外框：單色，只存蓋住多少（ADR 0012）：形狀外面 0.75 單位內全蓋住，再外面沒有
+        #expect(Self.coverage(outline, b, ppu, 3.6, 14) == 255)
+        #expect(Self.coverage(outline, b, ppu, 10, 14) == 255)
+        #expect(Self.coverage(outline, b, ppu, 3.1, 9.1) == 0)
+        // 顏色每個像素 4 個位元組，外框 1 個
+        #expect(body.byteCount == 62 * 51 * 4 + 62 * 51)
     }
 
     /// 記憶體預算的測試用算的（不真的畫），要和真的畫出來的圖一樣大。

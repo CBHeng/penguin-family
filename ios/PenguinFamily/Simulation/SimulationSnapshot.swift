@@ -58,6 +58,9 @@ nonisolated struct SimulationSnapshot: Equatable, Sendable {
         var support: Int? = nil
         /// 這隻有的屬性（例如睏意、耐心），依固定的順序；沒有資料的屬性不列。
         var meters: [Meter] = []
+        /// 已經排定、接下來會播的動作（ADR 0012），依先後；畫面準備照它把會用到的姿勢先在背景畫好。
+        /// 例如走去床邊時是上床與睡覺，上床時是睡覺。
+        var upcoming: [CharacterBehavior.Intent] = []
     }
 
     /// 第幾個節拍結束時的樣子。

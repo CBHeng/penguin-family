@@ -1,5 +1,6 @@
 // 箱庭的兩種畫法（ADR 0007）：
 // - 貼圖：角色的部件與共用特效，一張圖貼到畫面上的四個角（可以轉動、縮放、翻轉），線性取樣加 mipmap。
+//   外框與影子是單色貼圖，乘上顏色（ADR 0012）。
 // - 多邊形：箱庭的牆、地板、家具，頂點自帶顏色；邊緣靠多重取樣抗鋸齒。
 #include <metal_stdlib>
 using namespace metal;
@@ -33,6 +34,14 @@ fragment float4 quadFragment(QuadOut in [[stage_in]],
                              sampler imageSampler [[sampler(0)]],
                              constant float &alpha [[buffer(0)]]) {
     return image.sample(imageSampler, in.uv) * alpha;
+}
+
+/// 單色貼圖（ADR 0012）：外框、影子只存蓋住多少（r 通道），乘上 `color`（已經乘過透明度，影子另外乘了不透明度）。
+fragment float4 tintFragment(QuadOut in [[stage_in]],
+                             texture2d<float> coverage [[texture(0)]],
+                             sampler imageSampler [[sampler(0)]],
+                             constant float4 &color [[buffer(0)]]) {
+    return color * coverage.sample(imageSampler, in.uv).r;
 }
 
 /// 和 Swift 的 `PolygonVertex` 對應：位置是箱庭的單位，顏色已經乘過透明度。

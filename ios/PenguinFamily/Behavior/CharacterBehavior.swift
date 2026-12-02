@@ -11,8 +11,11 @@
 /// - 移動中被點：當場停下反應，播完接著走原本那段路（作者 2026-11-19 決定；2026-11-25 起反應依權重）。
 /// - 待機 →（睏了，要牠打瞌睡）→ 坐下 →（播完）→ 坐著打瞌睡 →（睏意降下來）→ 自己醒來站起來 →（播完）→ 待機；
 ///   坐下或打瞌睡時被點：驚醒揉眼睛 →（播完）→ 待機（作者 2026-11-20、11-23 決定）。打瞌睡是循環的動作，不會「播完」。
+///   打瞌睡時被點沒醒（作者 2026-12-01，由模擬照機率決定）：嚇一跳（`.dozeStir`）→（播完）→ 接著打瞌睡。
 /// - 待機 →（走到床邊，要牠上床）→ 上床躺下 →（播完）→ 睡覺 →（睡飽）→ 伸懶腰下床 →（播完）→ 待機；
 ///   睡覺時被點：揉眼睛下床 →（播完）→ 待機（ADR 0011）。走去床邊是一般的移動。睡覺也是循環的動作。
+/// - 睡覺帶睡姿的動作名稱（ADR 0013）：上床後是仰睡（`sleep`），睡一陣子翻身換睡姿（模擬送 `.turnOver`）；
+///   睡著時的一次性動作（揍到同伴、被揍到）播完接著睡指定的睡姿。播的時候被點、睡飽，和睡覺時一樣（睡飽等回到睡姿再算）。
 /// 要牠走去哪、站多久、什麼時候打瞌睡或睡覺由閒晃（`WanderRoutine`）決定，什麼時候醒來由模擬照睏意決定。
 /// 反應、自己醒來、驚醒、上床、下床時再點不理（上下床作者 2026-11-24 決定）。連戳、離開一陣子後的開心哈囉、
 /// 醒來後接著播的反應都由模擬記著，到時候再送 `.reactRequested`，這裡不記。
@@ -45,10 +48,14 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
         case standUp
         /// 坐下或打瞌睡時被點：轉向鏡頭，泡泡破掉、彈起來，揉眼睛。
         case wakeStartled
-        /// 從床邊跳上床、走到床位、坐下、躺平（播完接著睡）。
+        /// 打瞌睡時的一次性動作（作者 2026-12-01：被點沒醒、嚇一跳 `dozeBumped`）：播完接著打瞌睡。
+        case dozeStir(String)
+        /// 從床邊跳上床、走到床位、坐下、躺平（播完接著睡仰睡）。
         case climbIn
-        /// 躺在床上睡：循環的動作，直到被點或睡飽。
-        case sleep
+        /// 躺在床上睡：播這個睡姿的動作（例如仰睡 `sleep`、大字 `sleepSpread`，ADR 0013）。循環的動作，直到翻身、被點或睡飽。
+        case sleep(String)
+        /// 睡著時的一次性動作（ADR 0013，例如揍到同伴 `kick`、被揍到 `bumped`）：播完接著睡 `then` 這個睡姿。
+        case stir(String, then: String)
         /// 睡覺時被點：換成坐著揉眼睛，再下床。
         case wakeTapped
         /// 睡飽：換成坐著伸懶腰，再下床。
@@ -63,8 +70,10 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
             case .doze: "doze"
             case .standUp: "standUp"
             case .wakeStartled: "wakeStartled"
+            case .dozeStir(let name): name
             case .climbIn: "climbIn"
-            case .sleep: "sleep"
+            case .sleep(let name): name
+            case .stir(let name, _): name
             case .wakeTapped: "wakeTapped"
             case .wakeRested: "wakeRested"
             case .idle, .move, .stand: nil
@@ -73,10 +82,12 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
 
         /// 哈囉：最基本的反應（只送 `.ownerTapped`、或角色沒有別的反應時）。
         static let hello = Intent.react("hello")
+        /// 上床後的第一個睡姿：仰睡（上床的動作最後躺成仰睡；作者 2026-11-30 決定上床一律先仰睡）。
+        static let firstSleep = Intent.sleep("sleep")
 
         /// 會播動作的意圖（反應只列哈囉），依動作名稱找意圖用（例如測試拿動作資料比對）。
         static let playing: [Intent] = [.hello, .sitDown, .doze, .standUp, .wakeStartled,
-                                        .climbIn, .sleep, .wakeTapped, .wakeRested]
+                                        .climbIn, .firstSleep, .wakeTapped, .wakeRested]
 
         /// 正在播反應。
         var isReaction: Bool {
@@ -85,7 +96,28 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
         }
 
         /// 在床上（含上床、下床）。
-        var isInBed: Bool { [.climbIn, .sleep, .wakeTapped, .wakeRested].contains(self) }
+        var isInBed: Bool {
+            switch self {
+            case .climbIn, .sleep, .stir, .wakeTapped, .wakeRested: true
+            default: false
+            }
+        }
+
+        /// 睡著了：睡姿的循環，或睡著時的一次性動作（揍到同伴、被揍到）。
+        var isAsleep: Bool {
+            switch self {
+            case .sleep, .stir: true
+            default: false
+            }
+        }
+
+        /// 打瞌睡或睡姿的循環：睏意降到夠低時，等這個循環播完自己醒來。
+        var rests: Bool {
+            switch self {
+            case .doze, .sleep: true
+            default: false
+            }
+        }
     }
 
     /// 會改變行為的事。
@@ -110,6 +142,10 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
         case sleepRequested
         /// 睡飽了（模擬照睏意決定）。
         case sleepEnded
+        /// 睡一陣子了，翻身換成這個睡姿（模擬照這隻的資料挑好，ADR 0013）。
+        case turnOver(String)
+        /// 睡著時播一次性的動作，播完接著睡 `then`（揍到同伴、被揍到，模擬決定，ADR 0013）。
+        case stirRequested(String, then: String)
     }
 
     private(set) var intent: Intent = .idle
@@ -155,22 +191,33 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
             return .sitDown
         case (.sitDown, .motionFinished):
             return .doze
-        case (.sitDown, .ownerTapped), (.doze, .ownerTapped):
+        case (.sitDown, .ownerTapped), (.doze, .ownerTapped), (.dozeStir, .ownerTapped):
             // 打瞌睡時被點就直接中斷（作者 2026-11-20 決定）
             return .wakeStartled
         case (.sitDown, .dozeEnded), (.doze, .dozeEnded):
             return .standUp
+        case (.doze, .stirRequested(let name, _)):
+            // 打瞌睡時被點沒醒：播完接著打瞌睡（`then` 不用）
+            return .dozeStir(name)
+        case (.dozeStir, .motionFinished):
+            return .doze
         case (.standUp, .motionFinished), (.wakeStartled, .motionFinished):
             return .idle
         case (.idle, .sleepRequested):
             return .climbIn
         case (.climbIn, .motionFinished):
-            return .sleep
-        case (.sleep, .ownerTapped):
-            // 只醒被點的這隻（作者 2026-11-20 決定）
+            return .firstSleep
+        case (.sleep, .ownerTapped), (.stir, .ownerTapped):
+            // 只醒被點的這隻（作者 2026-11-20 決定）；揍人、被揍到時被點也一樣（作者 2026-12-01 決定）
             return .wakeTapped
         case (.sleep, .sleepEnded):
             return .wakeRested
+        case (.sleep, .turnOver(let name)):
+            return .sleep(name)
+        case (.sleep, .stirRequested(let name, let then)):
+            return .stir(name, then: then)
+        case (.stir(_, let then), .motionFinished):
+            return .sleep(then)
         case (.wakeTapped, .motionFinished), (.wakeRested, .motionFinished):
             return .idle
         case (.react, .ownerTapped), (.standUp, .ownerTapped), (.wakeStartled, .ownerTapped),
@@ -178,7 +225,7 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
             // 播放中再點不重來，播完才能再反應（連戳由模擬記著）
             return nil
         case (_, .moveRequested), (_, .standRequested), (_, .dozeRequested), (_, .dozeEnded), (_, .sleepRequested), (_, .sleepEnded),
-             (_, .reactRequested):
+             (_, .reactRequested), (_, .turnOver), (_, .stirRequested):
             // 正在做別的事，做完才接下一件
             return nil
         case (_, .motionFinished), (_, .arrived):

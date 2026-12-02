@@ -183,8 +183,31 @@ final class FrameBuilder {
         }.reversed())
         let keepRunning = returning || lastDrag != nil || pinchStart != nil
         if !keepRunning { lastBuild = nil }   // 停下來再醒來時，不把停下來的時間算成一大步
-        return Frame(sprites: sprites, drawList: viewTransform.map { drawList(sprites, $0) },
+        let wanted = wantedLooks(current)
+        return Frame(sprites: sprites, drawList: viewTransform.map { drawList(sprites, $0, wanted: wanted) },
                      keepRunning: keepRunning, wakeAt: keepRunning ? nil : wakeAt)
+    }
+
+    /// 台上每一隻正在播與已經排定接下來會播的動作用到的造型（ADR 0012）：render 照它先在背景畫好姿勢。
+    /// 例如走去床邊時列出上床、睡覺用到的躺姿。不分物種，也不知道是哪個動作（照動作資料的 `look` 與每一段的 `look`）。
+    func wantedLooks(_ snapshot: SimulationSnapshot) -> Set<DrawList.LookKey> {
+        var wanted: Set<DrawList.LookKey> = []
+        for character in snapshot.characters {
+            guard let rig = castRigs[character.id], let motions = castMotions[character.id] else { continue }
+            var intents = character.upcoming
+            switch character.activity {
+            case .motion(let intent, _), .paused(let intent, _): intents.insert(intent, at: 0)
+            case .still, .moving: break
+            }
+            for intent in intents {
+                guard let name = intent.motionName, let motion = motions.motion(named: name) else { continue }
+                for look in motion.looks {
+                    guard let source = rig.look(look)?.source else { continue }
+                    wanted.insert(DrawList.LookKey(id: character.id, look: source))
+                }
+            }
+        }
+        return wanted
     }
 
     /// 畫面左上角對著箱庭哪一點；還沒量到畫面大小前是 nil。
@@ -316,7 +339,7 @@ final class FrameBuilder {
     /// 繪製清單：角色每個部件的矩陣把部件的畫布座標換到畫面上的 pt（姿勢 → 放到箱庭上 → 鏡頭 → 縮放）。
     /// 藏起來的部件不放進去；看得到的特效緊接在那隻角色後面（蓋在牠上面，ADR 0010），沒有那個形狀的特效不畫。
     /// 造型有影子的（ADR 0011）先畫影子，再畫那隻角色。
-    private func drawList(_ sprites: [Sprite], _ transform: ViewTransform) -> DrawList {
+    private func drawList(_ sprites: [Sprite], _ transform: ViewTransform, wanted: Set<DrawList.LookKey>) -> DrawList {
         let items: [DrawList.Item] = sprites.flatMap { sprite -> [DrawList.Item] in
             switch sprite.key {
             case .background, .furniture:
@@ -340,7 +363,7 @@ final class FrameBuilder {
             }
         }
         return DrawList(viewportWidth: viewport.width, viewportHeight: viewport.height, topLeftX: transform.topLeftX,
-                        topLeftY: transform.topLeftY, pointsPerUnit: transform.pointsPerUnit, items: items)
+                        topLeftY: transform.topLeftY, pointsPerUnit: transform.pointsPerUnit, items: items, wantedLooks: wanted)
     }
 
     // MARK: - 外面告訴我們的事（座標是畫面上的 pt，左上角為原點）

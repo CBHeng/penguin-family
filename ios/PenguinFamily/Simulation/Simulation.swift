@@ -22,7 +22,9 @@ import Foundation
 ///   這裡不讀時鐘）是開心哈囉，耐心低於門檻是不耐煩，其他看得到臉時歪頭。順序與細節見 `InteractionConfig` 的說明。
 /// - 耐心（`Patience`）：每點一下扣一些、慢慢回升。點下去時已經低於門檻就不耐煩；平常的反應播放中沒有回應的點也扣，
 ///   那一下已經低於門檻就等當下的反應播完再不耐煩。
-/// - 打瞌睡、睡覺時被點：照原本的規則醒來；欠著開心哈囉的話，醒來後接著播。
+/// - 打瞌睡、睡覺時被點：照原本的規則醒來；欠著開心哈囉的話，醒來後接著播。床上睡著時（作者 2026-12-01 決定）每一下都扣耐心，
+///   只有低機率醒，沒醒就像被揍到一樣跳一下、冒「!」；耐心已經低於門檻就一定醒，醒來後不耐煩（見 `tappedAsleep`）。
+///   打瞌睡也一樣，沒醒就坐著嚇一跳，播完接著打瞌睡；坐下途中被點照舊一點就醒。
 /// - 沒有回應的點（例如上下床時）不用掉開心哈囉；醒來、開心哈囉、不耐煩時的點不扣耐心。
 ///
 /// 睏意（作者 2026-11-20 決定）：每隻的睏意在這裡（`Sleepiness`，數字在牠的 `wander.json`）。醒著時照在做什麼增加，
@@ -32,6 +34,11 @@ import Foundation
 /// 去床上睡（ADR 0011）：閒晃要牠走到床邊，到了才選床位（先到先選，作者 2026-11-24 決定），被別隻先佔走就改去另一個。
 /// 上床、下床是分段的動作，每段的位移（`CharacterMotions.Travel`）由這裡照床位算位置與離地高度。從開始上床到下床落地都佔住那個床位；
 /// 下床時落地的格子都被佔住就停在床邊等。
+///
+/// 換睡姿、揍到同伴（ADR 0013）：開始睡一個睡姿時就排定下一次翻身（`Turn`：換成哪個睡姿、什麼時候），交給快照的
+/// 「已經排定的動作」讓畫面先畫好；時間到了等那個循環播完才換（作者 2026-12-01 決定）。床位標了揍得到誰的那隻，翻身時照機率改成
+/// 揍到同伴：揍人的動作播到事件標記 `hit` 的那一刻，同伴還在睡就換成被揍到，播完接著睡原本的睡姿。揍完、被揍到之後，
+/// 睡姿從片段播完的那一刻接著播（片段照睡姿循環的開頭算呼吸與 Z），呼吸才接得上。
 nonisolated struct Simulation: Sendable {
     /// 每秒幾個節拍（作者 2026-11-20 決定，ADR 0008）。
     static let ticksPerSecond = 30
@@ -118,6 +125,16 @@ nonisolated struct Simulation: Sendable {
         var patience: Patience?
         /// 當下的動作播完後接著播的反應（不耐煩、醒來後的開心哈囉）；沒有是 nil。
         var pendingReaction: String?
+        /// 睡著時排定的下一次翻身（ADR 0013）；沒在睡、或這隻不換睡姿時是 nil。
+        var turn: Turn?
+    }
+
+    /// 排定的翻身（ADR 0013）。
+    private struct Turn: Sendable {
+        /// 換成什麼：一個睡姿，或先揍同伴（`.stir`）再睡揍完的睡姿。也是快照的「已經排定的動作」。
+        let next: [CharacterBehavior.Intent]
+        /// 什麼時候換（模擬的秒）：剛好是睡姿循環的結尾。
+        let at: Double
     }
 
     /// 一隻角色佔住的床位（ADR 0011）。
@@ -203,8 +220,22 @@ nonisolated struct Simulation: Sendable {
         SimulationSnapshot(tick: tick, characters: characters.map { character in
             SimulationSnapshot.Character(id: character.id, position: character.position, facing: character.facing,
                                          activity: Self.activity(of: character), height: character.height,
-                                         support: character.bed?.slot.furniture, meters: Self.meters(of: character))
+                                         support: character.bed?.slot.furniture, meters: Self.meters(of: character),
+                                         upcoming: Self.upcoming(of: character))
         }, isActive: isActive, wakeAt: wakeAt)
+    }
+
+    /// 已經排定、接下來會播的動作（ADR 0012）：走去床邊時是上床、睡覺；上床時是睡覺；坐下時是打瞌睡；
+    /// 睡著時是下一次翻身（ADR 0013）；揍人、被揍到時是播完接著睡的睡姿。
+    private static func upcoming(of character: Character) -> [CharacterBehavior.Intent] {
+        switch character.behavior.intent {
+        case .climbIn: return [.firstSleep]
+        case .sitDown: return [.doze]
+        case .move: return character.wander?.headingToBed == true ? [.climbIn, .firstSleep] : []
+        case .sleep: return character.turn?.next ?? []
+        case .stir(_, let then): return [.sleep(then)]
+        default: return []
+        }
     }
 
     // MARK: - 事件與節拍
@@ -232,7 +263,9 @@ nonisolated struct Simulation: Sendable {
         let now = time
         var finished: [CharacterID] = []
         var arrived: [(id: CharacterID, tile: Tile)] = []
+        var cues: [(id: CharacterID, name: String)] = []
         for index in characters.indices {
+            cues += passedCues(index, from: start, to: now).map { (characters[index].id, $0) }
             advanceStages(index, now: now)
             if let playing = characters[index].playing, characters[index].bed?.pausedAt == nil,
                now - playing.start >= playing.duration {
@@ -245,9 +278,17 @@ nonisolated struct Simulation: Sendable {
             }
             if let until = characters[index].restUntil, now >= until {
                 let resting = characters[index].behavior.intent
-                input(characters[index].id, resting == .sleep ? .sleepEnded : .dozeEnded, now: now)
+                input(characters[index].id, resting.isAsleep ? .sleepEnded : .dozeEnded, now: now)
+            }
+            // 睡飽先醒；還在睡、到了排定的時間就翻身
+            if let turn = characters[index].turn, now >= turn.at, case .sleep = characters[index].behavior.intent {
+                turnOver(index, turn, now: now)
             }
             if let tile = advanceWalk(index, now: now) { arrived.append((characters[index].id, tile)) }
+        }
+        // 事件標記等每一隻都推進完再處理，不影響同一個節拍裡別隻的推進
+        for cue in cues {
+            if let index = index(of: cue.id) { self.cue(cue.name, from: index, now: now) }
         }
 
         // 3. 回報給各自的狀態機，回到待機就問閒晃
@@ -306,7 +347,7 @@ nonisolated struct Simulation: Sendable {
         case .addSleepiness(let amount):
             for index in characters.indices where characters[index].sleepiness != nil {
                 characters[index].sleepiness?.add(amount, at: now)
-                if [.doze, .sleep].contains(characters[index].behavior.intent) { scheduleWake(index, now: now) }
+                if characters[index].behavior.intent.rests { scheduleWake(index, now: now) }
             }
         }
         return nil
@@ -320,9 +361,10 @@ nonisolated struct Simulation: Sendable {
             place = bedPlace(for: index)
             if place == nil { return }
         }
+        let before = characters[index].behavior.intent
         guard characters[index].behavior.handle(request) else { return }
         if let place { characters[index].bed = place }
-        apply(index, now: now)
+        apply(index, now: now, from: before)
     }
 
     /// 這一隻在待機的話，問牠的閒晃下一步做什麼，交給狀態機。台上別隻的格子（正在走的話是牠要去的那一格）一起給閒晃。
@@ -356,12 +398,17 @@ nonisolated struct Simulation: Sendable {
     /// - 分段的動作（例如上床，ADR 0011）：方向、位置與離地高度照每一段，見 `advanceStages`。
     /// - 不在床上了（下床落地）：放開床位，回到地板上。
     /// - 睏意照新的意圖改變增減的速度；打瞌睡、睡覺時算好什麼時候自己醒來，醒來（或被點醒）時閒晃開始算冷卻。
-    private mutating func apply(_ index: Int, now: Double) {
+    /// - 睡姿（ADR 0013）：揍人、被揍到（`previous`）播完回到睡姿時，從片段播完的那一刻接著播；開始睡一個睡姿時排定下一次翻身。
+    private mutating func apply(_ index: Int, now: Double, from previous: CharacterBehavior.Intent? = nil) {
         let intent = characters[index].behavior.intent
         if let name = intent.motionName {
             let motion = characters[index].motions.motion(named: name)
             characters[index].playing = (intent, motion.map { $0.loops ? .infinity : $0.duration } ?? 0, now)
             if let turn = motion?.facing { characters[index].facing = turn }
+            if let played = Self.resumes(after: previous, into: intent), let cycle = motion?.cycle,
+               let length = characters[index].motions.motion(named: played)?.duration {
+                characters[index].playing?.start = now - length.truncatingRemainder(dividingBy: cycle)
+            }
         } else {
             characters[index].playing = nil
         }
@@ -373,11 +420,16 @@ nonisolated struct Simulation: Sendable {
             characters[index].height = 0
         }
         updateSleepiness(index, now: now)
+        if case .sleep(let name) = intent {
+            characters[index].turn = nextTurn(index, after: name, now: now)
+        } else {
+            characters[index].turn = nil
+        }
         if let walk = characters[index].walking { characters[index].midway = Self.midway(of: walk) }
         characters[index].walking = nil
         characters[index].standUntil = nil
         switch intent {
-        case .idle, .react, .sitDown, .doze, .standUp, .wakeStartled, .climbIn, .sleep, .wakeTapped, .wakeRested:
+        case .idle, .react, .sitDown, .doze, .dozeStir, .standUp, .wakeStartled, .climbIn, .sleep, .stir, .wakeTapped, .wakeRested:
             break
         case .stand(let facing, let seconds):
             if let facing { characters[index].facing = facing }
@@ -429,15 +481,48 @@ nonisolated struct Simulation: Sendable {
             if losePatience(index, now: now), let patience = config?.patience {
                 characters[index].pendingReaction = patience.motion
             }
-        case .sitDown, .doze, .sleep:
-            input(id, .ownerTapped, now: now)
-            if characters[index].owesGreeting, let greeting = config?.greeting {
-                characters[index].owesGreeting = false
-                characters[index].pendingReaction = greeting.motion
-            }
+        case .sitDown:
+            // 坐下途中被點照舊一點就醒
+            wakeUp(index, now: now)
+        case .doze, .dozeStir:
+            tappedAsleep(index, startle: characters[index].interactions?.asleep?.dozing, now: now)
+        case .sleep(let pose), .stir(_, let pose):
+            // 被點沒醒：這個睡姿的被點嚇到（身體不跳不抖，作者 2026-12-01），沒寫的話用被揍到
+            let entry = characters[index].wander?.config.sleepiness?.sleep?.poses?.first { $0.motion == pose }
+            tappedAsleep(index, startle: entry?.nudged ?? entry?.bumped, then: pose, now: now)
         case .standUp, .wakeStartled, .climbIn, .wakeTapped, .wakeRested:
             // 醒來、上下床時不理，也不扣耐心；欠著的開心哈囉留到下一次回應
             break
+        }
+    }
+
+    /// 睡著時被點醒：照原本的規則醒來，欠著的開心哈囉醒來後接著播。`annoyed` 有值時改成醒來後播不耐煩（被吵醒），開心哈囉留到下一次。
+    private mutating func wakeUp(_ index: Int, annoyed: String? = nil, now: Double) {
+        input(characters[index].id, .ownerTapped, now: now)
+        if let annoyed {
+            characters[index].pendingReaction = annoyed
+        } else if characters[index].owesGreeting, let greeting = characters[index].interactions?.greeting {
+            characters[index].owesGreeting = false
+            characters[index].pendingReaction = greeting.motion
+        }
+    }
+
+    /// 床上睡著、打瞌睡時被點（作者 2026-12-01 決定；見 `InteractionConfig` 的 `asleep`）：每一下都扣耐心；點下去時已經低於門檻
+    /// 就一定醒、醒來後不耐煩；不然照機率醒，沒醒就播 `startle`（床上是這個睡姿的被點嚇到，打瞌睡是坐著被嚇到），播完接著睡（`then`）
+    /// 或打瞌睡。正在播被揍到、揍人、被嚇到時沒醒就不另外反應。資料沒有 `asleep`、或沒有那個動作時照舊一點就醒。
+    private mutating func tappedAsleep(_ index: Int, startle: String?, then pose: String = "", now: Double) {
+        let config = characters[index].interactions
+        guard let asleep = config?.asleep else { return wakeUp(index, now: now) }
+        if losePatience(index, now: now), let patience = config?.patience { return wakeUp(index, annoyed: patience.motion, now: now) }
+        if Double.random(in: 0..<1, using: &rng) < asleep.wakeChance { return wakeUp(index, now: now) }
+        switch characters[index].behavior.intent {
+        case .sleep, .doze: break
+        default: return
+        }
+        if let startle, characters[index].motions.motion(named: startle) != nil {
+            input(characters[index].id, .stirRequested(startle, then: pose), now: now)
+        } else {
+            wakeUp(index, now: now)
         }
     }
 
@@ -532,6 +617,89 @@ nonisolated struct Simulation: Sendable {
         return room.slot(slot).entries.first { !taken.contains($0) }
     }
 
+    // MARK: - 換睡姿、揍到同伴（ADR 0013）
+
+    /// 開始睡 `current` 這個睡姿時，排定下一次翻身：秒數在 `switchSeconds` 裡隨機挑，對齊到這個循環的結尾；
+    /// 床位揍得到別的床位的話，先照機率決定要不要改成揍到同伴，不然照權重從其他睡姿挑。這隻不換睡姿時是 nil。
+    private mutating func nextTurn(_ index: Int, after current: String, now: Double) -> Turn? {
+        let motions = characters[index].motions
+        guard let config = characters[index].wander?.config.sleepiness?.sleep, let poses = config.poses,
+              let seconds = config.switchSeconds, let start = characters[index].playing?.start,
+              let cycle = motions.motion(named: current)?.cycle else { return nil }
+        let loops = { (name: String) in motions.motion(named: name)?.loops == true }
+        let wait = Double.random(in: seconds, using: &rng)
+        let at = start + max(1, ((now + wait - start) / cycle).rounded(.up)) * cycle
+        if let kick = config.kick, reachedSlot(of: index) != nil, motions.motion(named: kick.motion) != nil, loops(kick.then),
+           Double.random(in: 0..<1, using: &rng) < kick.chance {
+            return Turn(next: [.stir(kick.motion, then: kick.then), .sleep(kick.then)], at: at)
+        }
+        let choices = poses.filter { $0.motion != current && $0.weight > 0 && loops($0.motion) }
+        let total = choices.reduce(0) { $0 + $1.weight }
+        guard total > 0 else { return nil }
+        var pick = Double.random(in: 0..<total, using: &rng)
+        for pose in choices {
+            if pick < pose.weight { return Turn(next: [.sleep(pose.motion)], at: at) }
+            pick -= pose.weight
+        }
+        return Turn(next: [.sleep(choices[choices.count - 1].motion)], at: at)
+    }
+
+    /// 到了排定的時間翻身。要揍同伴時再看一次同伴：不在睡（被點醒、正在下床）就不揍，直接換成揍完要睡的睡姿。
+    private mutating func turnOver(_ index: Int, _ turn: Turn, now: Double) {
+        let id = characters[index].id
+        characters[index].turn = nil
+        switch turn.next.first {
+        case .stir(let name, let then)?:
+            input(id, partner(of: index) == nil ? .turnOver(then) : .stirRequested(name, then: then), now: now)
+        case .sleep(let name)?:
+            input(id, .turnOver(name), now: now)
+        default:
+            break
+        }
+    }
+
+    /// 播到事件標記：`hit` 是揍到同伴，同伴還在睡就換成牠這個睡姿的被揍到，播完接著睡原本的睡姿。其他標記不處理。
+    private mutating func cue(_ name: String, from index: Int, now: Double) {
+        guard name == "hit", let other = partner(of: index), case .sleep(let pose) = characters[other].behavior.intent,
+              let bumped = characters[other].wander?.config.sleepiness?.sleep?.poses?.first(where: { $0.motion == pose })?.bumped,
+              characters[other].motions.motion(named: bumped) != nil else { return }
+        input(characters[other].id, .stirRequested(bumped, then: pose), now: now)
+    }
+
+    /// 播完一次性的動作回到循環時，從片段播完的那一刻接著播（片段照循環的開頭算呼吸、點頭與 Z）：
+    /// 揍人、被揍到之後回到那個睡姿；打瞌睡被嚇到之後回到打瞌睡。回傳剛播完的動作名稱；其他情況是 nil，循環從頭播。
+    private static func resumes(after previous: CharacterBehavior.Intent?, into intent: CharacterBehavior.Intent) -> String? {
+        switch (previous, intent) {
+        case (.stir(let played, let then)?, .sleep(let pose)) where then == pose: return played
+        case (.dozeStir(let played)?, .doze): return played
+        default: return nil
+        }
+    }
+
+    /// 這個節拍（`from` 到 `to` 秒）播過的事件標記，依時間先後。
+    private func passedCues(_ index: Int, from: Double, to: Double) -> [String] {
+        guard let playing = characters[index].playing, let name = playing.intent.motionName,
+              let cues = characters[index].motions.motion(named: name)?.cues, !cues.isEmpty else { return [] }
+        let a = from - playing.start, b = to - playing.start
+        return cues.filter { $0.value > a && $0.value <= b }.sorted { $0.value < $1.value }.map(\.key)
+    }
+
+    /// 這一隻的床位揍得到的床位；不在床上、或床位不會揍人時是 nil。
+    private func reachedSlot(of index: Int) -> FurnitureSlotID? {
+        guard let slot = characters[index].bed?.slot, let reached = room.slot(slot).reaches else { return nil }
+        return FurnitureSlotID(furniture: slot.furniture, slot: reached)
+    }
+
+    /// 揍得到的那個床位上，正在睡（睡姿的循環）的同伴；沒有是 nil。
+    private func partner(of index: Int) -> Int? {
+        guard let target = reachedSlot(of: index) else { return nil }
+        return characters.indices.first { other in
+            guard other != index, characters[other].bed?.slot == target else { return false }
+            if case .sleep = characters[other].behavior.intent { return true }
+            return false
+        }
+    }
+
     // MARK: - 睏意
 
     /// 照現在的意圖改睏意增減的速度：打瞌睡、睡覺時下降，移動時照快慢增加，其他（站著、播動作）照站著增加。
@@ -547,21 +715,21 @@ nonisolated struct Simulation: Sendable {
         let rise = config.risePerMinute
         let perMinute: Double
         switch intent {
-        case .doze: perMinute = -config.doze.fallPerMinute
-        case .sleep: perMinute = -(config.sleep ?? config.doze).fallPerMinute
+        case .doze, .dozeStir: perMinute = -config.doze.fallPerMinute
+        case .sleep, .stir: perMinute = -(config.sleep ?? config.doze).fallPerMinute
         case .move(_, .slow): perMinute = rise.slow
         case .move(_, .fast): perMinute = rise.fast
         default: perMinute = rise.still
         }
         characters[index].sleepiness?.change(perSecond: perMinute / 60, at: now)
-        if [.doze, .sleep].contains(intent) { scheduleWake(index, now: now) } else { characters[index].restUntil = nil }
+        if intent.rests { scheduleWake(index, now: now) } else { characters[index].restUntil = nil }
     }
 
     /// 打瞌睡、睡覺什麼時候自己醒：睏意降到 `wakeBelow` 之後，等那個動作播完那一個循環（至少一個循環）。
     private mutating func scheduleWake(_ index: Int, now: Double) {
         guard let config = characters[index].wander?.config.sleepiness, let sleepiness = characters[index].sleepiness,
               let name = characters[index].behavior.intent.motionName else { return }
-        let rest = characters[index].behavior.intent == .sleep ? config.sleep ?? config.doze : config.doze
+        let rest = characters[index].behavior.intent.isAsleep ? config.sleep ?? config.doze : config.doze
         let start = characters[index].playing?.start ?? now
         let ready = now + sleepiness.secondsUntil(fallingTo: rest.wakeBelow, from: now)
         guard let cycle = characters[index].motions.motion(named: name)?.cycle else {
