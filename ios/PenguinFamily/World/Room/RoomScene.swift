@@ -60,10 +60,10 @@ final class RoomScene {
     }
 
     /// 主人點了畫面上的這一點：點到角色就重新計算閒置，並告訴模擬主人點了牠（`date` 是點的當下，記錄用）。
-    /// 回傳點到哪一隻；沒點到是 nil。
+    /// 這次觸控按住不動約半秒的（拎起來或按住，ADR 0014）不算點一下。回傳點到哪一隻；沒點到是 nil。
     @discardableResult
     func tap(at point: CGPoint, now: Double, date: Date = .now) -> CharacterID? {
-        guard let id = builder.character(at: point) else { return nil }
+        guard !builder.longPressed, let id = builder.character(at: point) else { return nil }
         tap(id, now: now, date: date)
         return id
     }

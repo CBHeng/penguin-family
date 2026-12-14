@@ -4,8 +4,8 @@ import SwiftUI
 /// 一個區域的等角箱庭：Metal 畫面加上手勢（ADR 0006、0008）。
 ///
 /// 這裡只把手勢交給箱庭（`RoomScene`）：模擬、畫面準備與遊戲迴圈都在那裡。
-/// - 點一下角色：告訴模擬主人點了牠（兩隻重疊時前面那隻優先）；點空地沒有反應。
-/// - 拖曳空地捲動；從角色身上開始拖時，拎得起來就拎起來（ADR 0014），拎不起來照樣捲動（由畫面準備決定）。
+/// - 點一下角色：告訴模擬主人點了牠（兩隻重疊時前面那隻優先）；點空地沒有反應。按住不動約半秒的不算點一下。
+/// - 拖曳空地捲動；從角色身上開始拖、或按住不動約半秒時，拎得起來就拎起來（ADR 0014），拎不起來照樣捲動（由畫面準備決定）。
 /// - 雙指捏合縮放；一段時間沒碰，鏡頭慢慢移回第一隻身邊（遊戲設計 2026-11-16）。
 /// 畫面本身不會移動，所以手勢的座標就是畫面上的位置。
 ///
@@ -103,8 +103,9 @@ struct RoomView: View {
             }
     }
 
+    /// 一按下就開始（不等移動），畫面準備才分得出按住不動（ADR 0014）；是拖曳還是按住由畫面準備決定。
     private func panGesture(_ scene: RoomScene) -> some Gesture {
-        DragGesture()
+        DragGesture(minimumDistance: 0)
             .onChanged { value in
                 scene.builder.panChanged(translation: value.translation, startLocation: value.startLocation,
                                          now: CACurrentMediaTime())

@@ -82,6 +82,27 @@ struct RoomSceneTests {
         }
     }
 
+    @Test func aLongPressIsNotATap() throws {
+        let scene = try Self.scene()
+        scene.runner.advance(to: 100.05)
+        scene.builder.resize(viewport: CGSize(width: 402, height: 874), displayScale: 3)
+        let runner = scene.runner
+        _ = scene.builder.build(previous: runner.previous, current: runner.current, at: runner.renderTime(at: 100), now: 100)
+        let feet = IsoProjection(room: .indoor).feet(at: Self.positions[0])
+        let transform = try #require(scene.builder.viewTransform)
+        let point = CGPoint(x: (feet.x - transform.topLeftX) * transform.pointsPerUnit,
+                            y: (feet.y - 3 - transform.topLeftY) * transform.pointsPerUnit)
+        // 按住不動約半秒（ADR 0014，作者 2026-12-14）：放開時點擊手勢也會到，不算點一下
+        scene.builder.panChanged(translation: .zero, startLocation: point, now: 100.1)
+        _ = scene.builder.build(previous: runner.previous, current: runner.current, at: runner.renderTime(at: 100.7), now: 100.7)
+        scene.builder.panEnded(now: 100.8)
+        #expect(scene.tap(at: point, now: 100.8) == nil)
+        // 下一次很快地點一下照樣算
+        scene.builder.panChanged(translation: .zero, startLocation: point, now: 101)
+        scene.builder.panEnded(now: 101.1)
+        #expect(scene.tap(at: point, now: 101.1) == Self.ids[0])
+    }
+
     // MARK: - 驅動模擬
 
     @Test func runsTicksToTheWallClock() {
