@@ -39,6 +39,14 @@ import Foundation
 /// 「已經排定的動作」讓畫面先畫好；時間到了等那個循環播完才換（作者 2026-12-01 決定）。床位標了揍得到誰的那隻，翻身時照機率改成
 /// 揍到同伴：揍人的動作播到事件標記 `hit` 的那一刻，同伴還在睡就換成被揍到，播完接著睡原本的睡姿。揍完、被揍到之後，
 /// 睡姿從片段播完的那一刻接著播（片段照睡姿循環的開頭算呼吸與 Z），呼吸才接得上。
+///
+/// 拎起來（ADR 0014，作者 2026-12-02 決定位置經過模擬）：主人按住拖曳時，畫面準備照快照的「拎不拎得起來」送「拎起來」，
+/// 之後每次手指移動送「牠正下方的地板上哪一點」，放開時送「放開」。被拎著的那隻：
+/// - 不佔格子、不閒晃；位置是手指送來的點（拎起來後 `liftSeconds` 秒內從原本站的地方追過去），離地 `hold.hang`。
+/// - 每個節拍算跟著手指擺的鐘擺（`HeldSwing`）與落點，放進快照；整隻轉幾度也在快照，畫面準備照它轉。
+/// - 放開：晃到 `pickUp.fling.aboveDegrees` 以上甩出去（往晃的方向走 1～2 格、扣耐心），不然正常放下；都落在最近的地板空格，
+///   從放開到落地佔住那一格。放下、甩出去照分段的位移從放開的地方移到那一格（`advanceLanding`）。
+/// - 耐心不夠時不給拎，播不耐煩；拎起來不扣耐心，也不算用掉開心哈囉。
 nonisolated struct Simulation: Sendable {
     /// 每秒幾個節拍（作者 2026-11-20 決定，ADR 0008）。
     static let ticksPerSecond = 30
@@ -46,6 +54,8 @@ nonisolated struct Simulation: Sendable {
     static let detourAfter = (lead: 1.5, others: 1.0)
     /// 繞不過去（例如別隻站在目的地）時，等幾秒就放棄，停在原地算走到。實機上調。
     static let giveUpAfter: Double = 4
+    /// 拎起來時，捏的地方花幾秒從原本站的地方追上手指（ADR 0014，原型的數字）。
+    static let liftSeconds = 0.12
 
     /// 後台名單的一隻。名單的順序就是一家的順序，最前面的是第一隻。
     struct CastMember: Sendable {
@@ -73,6 +83,12 @@ nonisolated struct Simulation: Sendable {
         case input(CharacterID, CharacterBehavior.Input)
         /// 台上每一隻的睏意一下子加這麼多（除錯用的「加睏意」按鈕，作者 2026-11-20 要求）。
         case addSleepiness(Double)
+        /// 主人要拎起這一隻（ADR 0014）。`at` 是那一刻，由外面取，只用來記錄。拎不起來時不理；不給拎（耐心不夠）時播不耐煩。
+        case pickUp(CharacterID, at: Date)
+        /// 被拎著那隻正下方的地板上的點（畫面準備從手指換算）。同一個節拍收到好幾個，只用最後一個。沒被拎著時不理。
+        case holdAt(CharacterID, TilePosition)
+        /// 主人放開（ADR 0014）。沒被拎著時不理。
+        case release(CharacterID, at: Date)
     }
 
     /// 這個節拍發生的事，交給外面（事件紀錄、之後的觸覺與台詞）。
@@ -83,6 +99,10 @@ nonisolated struct Simulation: Sendable {
         case finished(CharacterID)
         /// 走到了哪一格（到不了、等太久放棄時是停下來的那一格）。
         case arrived(CharacterID, Tile)
+        /// 主人拎起了這一隻（ADR 0014，拎得起來才有）。
+        case pickedUp(CharacterID, at: Date)
+        /// 放開時甩出去了（ADR 0014）。
+        case flung(CharacterID, at: Date)
     }
 
     /// 停在兩格之間：從 `from` 往 `to` 走了 `fraction`（0～1，不含兩端）。
@@ -127,6 +147,36 @@ nonisolated struct Simulation: Sendable {
         var pendingReaction: String?
         /// 睡著時排定的下一次翻身（ADR 0013）；沒在睡、或這隻不換睡姿時是 nil。
         var turn: Turn?
+        /// 被拎著（ADR 0014）；沒被拎著是 nil。
+        var held: Held?
+        /// 放開後到落地（ADR 0014）；其他時候是 nil。
+        var landing: Landing?
+        /// 整隻轉幾度（ADR 0014，畫面上順時針為正），以捏的地方為中心；交給快照。
+        var rotation = 0.0
+        /// 快照要標的落點（ADR 0014）：拎著時、放開後在空中時。
+        var mark: Tile?
+    }
+
+    /// 被拎著（ADR 0014）。
+    private struct Held: Sendable {
+        /// 拎起來的模擬時間。
+        let since: Double
+        /// 拎起來那一刻站的點與離地高度：捏的地方從這裡追上手指。
+        let from: TilePosition
+        let fromHeight: Double
+        /// 最新的手指點：牠正下方的地板上（畫面準備換算好送來）。
+        var target: TilePosition
+        var swing = HeldSwing()
+    }
+
+    /// 放開後到落地（ADR 0014）：分段的動作的位移從放開的地方（`from`、`height`）到落地的格子；空中那一段整隻從
+    /// 放開那一刻的角度轉回來，甩出去另外往 `direction`（畫面右 1、左 -1）多轉那一段的 `spin`。
+    private struct Landing: Sendable {
+        let tile: Tile
+        let from: TilePosition
+        let height: Double
+        let angle: Double
+        let direction: Double
     }
 
     /// 排定的翻身（ADR 0013）。
@@ -221,7 +271,8 @@ nonisolated struct Simulation: Sendable {
             SimulationSnapshot.Character(id: character.id, position: character.position, facing: character.facing,
                                          activity: Self.activity(of: character), height: character.height,
                                          support: character.bed?.slot.furniture, meters: Self.meters(of: character),
-                                         upcoming: Self.upcoming(of: character))
+                                         upcoming: Self.upcoming(of: character), pickUp: Self.pickUpState(of: character, at: time),
+                                         rotation: character.rotation, landing: character.mark)
         }, isActive: isActive, wakeAt: wakeAt)
     }
 
@@ -267,6 +318,8 @@ nonisolated struct Simulation: Sendable {
         for index in characters.indices {
             cues += passedCues(index, from: start, to: now).map { (characters[index].id, $0) }
             advanceStages(index, now: now)
+            advanceHeld(index, now: now, dt: now - start)
+            advanceLanding(index, now: now)
             if let playing = characters[index].playing, characters[index].bed?.pausedAt == nil,
                now - playing.start >= playing.duration {
                 characters[index].playing = nil
@@ -349,6 +402,22 @@ nonisolated struct Simulation: Sendable {
                 characters[index].sleepiness?.add(amount, at: now)
                 if characters[index].behavior.intent.rests { scheduleWake(index, now: now) }
             }
+        case .pickUp(let id, let date):
+            guard let index = index(of: id) else { return nil }
+            switch Self.pickUpState(of: characters[index], at: now) {
+            case .allowed:
+                outputs.append(.pickedUp(id, at: date))
+                pickUp(index, now: now)
+            case .refused:
+                // 耐心不夠，不給拎：播不耐煩（不扣耐心）
+                if let motion = characters[index].interactions?.patience?.motion { input(id, .reactRequested(motion), now: now) }
+            case .no:
+                break
+            }
+        case .holdAt(let id, let point):
+            if let index = index(of: id), characters[index].held != nil { characters[index].held?.target = point }
+        case .release(let id, let date):
+            if let index = index(of: id) { release(index, date: date, now: now, outputs: &outputs) }
         }
         return nil
     }
@@ -412,6 +481,13 @@ nonisolated struct Simulation: Sendable {
         } else {
             characters[index].playing = nil
         }
+        if !intent.isHeld { characters[index].held = nil }
+        if !intent.isLanding { characters[index].landing = nil }
+        if !intent.isHeld && !intent.isLanding {
+            characters[index].rotation = 0
+            characters[index].mark = nil
+            if characters[index].bed == nil { characters[index].height = 0 }
+        }
         if intent.isInBed {
             characters[index].bed?.pausedAt = nil
             advanceStages(index, now: now)
@@ -429,7 +505,8 @@ nonisolated struct Simulation: Sendable {
         characters[index].walking = nil
         characters[index].standUntil = nil
         switch intent {
-        case .idle, .react, .sitDown, .doze, .dozeStir, .standUp, .wakeStartled, .climbIn, .sleep, .stir, .wakeTapped, .wakeRested:
+        case .idle, .react, .sitDown, .doze, .dozeStir, .standUp, .wakeStartled, .climbIn, .sleep, .stir, .wakeTapped, .wakeRested,
+             .liftOff, .held, .dropped, .flung:
             break
         case .stand(let facing, let seconds):
             if let facing { characters[index].facing = facing }
@@ -490,8 +567,8 @@ nonisolated struct Simulation: Sendable {
             // 被點沒醒：這個睡姿的被點嚇到（身體不跳不抖，作者 2026-12-01），沒寫的話用被揍到
             let entry = characters[index].wander?.config.sleepiness?.sleep?.poses?.first { $0.motion == pose }
             tappedAsleep(index, startle: entry?.nudged ?? entry?.bumped, then: pose, now: now)
-        case .standUp, .wakeStartled, .climbIn, .wakeTapped, .wakeRested:
-            // 醒來、上下床時不理，也不扣耐心；欠著的開心哈囉留到下一次回應
+        case .standUp, .wakeStartled, .climbIn, .wakeTapped, .wakeRested, .liftOff, .held, .dropped, .flung:
+            // 醒來、上下床、被拎著、放下時不理，也不扣耐心；欠著的開心哈囉留到下一次回應
             break
         }
     }
@@ -591,7 +668,7 @@ nonisolated struct Simulation: Sendable {
             bed.holdsFloor = playing.intent == .climbIn && stage == 0
         }
         characters[index].bed = bed
-        if let facing = Facing(rawValue: motion.stages[current].look) { characters[index].facing = facing }
+        if let look = motion.stages[current].look, let facing = Facing(rawValue: look) { characters[index].facing = facing }
         // 這一段沒有位移時，停在前面最近一段位移的終點
         guard let moving = motion.stages[...current].lastIndex(where: { $0.travel != nil }),
               let travel = motion.stages[moving].travel else { return }
@@ -608,6 +685,7 @@ nonisolated struct Simulation: Sendable {
         case .entry: return (bed.floor.center, 0)
         case .edge: return (slot.edge, height)
         case .slot: return (slot.position, height)
+        case .release, .landing: return (bed.floor.center, 0)   // 拎起來的位移不在床上用（ADR 0014）
         }
     }
 
@@ -615,6 +693,149 @@ nonisolated struct Simulation: Sendable {
     private func landing(for index: Int, slot: FurnitureSlotID) -> Tile? {
         let taken = takenByOthers(except: index)
         return room.slot(slot).entries.first { !taken.contains($0) }
+    }
+
+    // MARK: - 拎起來（ADR 0014）
+
+    /// 這一隻這一刻拎不拎得起來：要有 `interactions.json` 的 `pickUp`、四個拎起來的動作與被拎著的 `hold`，
+    /// 而且在待機、站著、移動中或反應中，不在床上。耐心低於門檻（有不耐煩的動作時）是不給拎。
+    private static func pickUpState(of character: Character, at time: Double) -> SimulationSnapshot.PickUp {
+        guard character.interactions?.pickUp != nil,
+              CharacterMotions.pickUpMotions.allSatisfy({ character.motions.motion(named: $0) != nil }),
+              character.motions.motion(named: "held")?.hold != nil,
+              character.behavior.intent.canBePickedUp, character.bed == nil else { return .no }
+        if let config = character.interactions?.patience, let patience = character.patience,
+           character.motions.motion(named: config.motion) != nil, patience.level(at: time) < config.below {
+            return .refused
+        }
+        return .allowed
+    }
+
+    /// 拎起來：打斷正在做的事（移動、反應），轉成斜前，從站的地方開始追上手指。
+    private mutating func pickUp(_ index: Int, now: Double) {
+        let character = characters[index]
+        input(character.id, .pickedUp, now: now)
+        guard characters[index].behavior.intent.isHeld else { return }
+        characters[index].facing = character.facing.whenHeld
+        characters[index].walking = nil
+        characters[index].midway = nil
+        characters[index].pendingReaction = nil
+        characters[index].held = Held(since: now, from: character.position, fromHeight: character.height, target: character.position)
+        characters[index].mark = nearestFreeTile(to: character.position, except: index)
+    }
+
+    /// 被拎著的一個節拍：捏的地方追上手指、離地 `hang`，算擺動、整隻轉幾度與落點。
+    private mutating func advanceHeld(_ index: Int, now: Double, dt: Double) {
+        guard var held = characters[index].held, characters[index].behavior.intent.isHeld,
+              let spec = characters[index].motions.motion(named: "held")?.hold else { return }
+        let k = Self.smooth((now - held.since) / Self.liftSeconds)
+        let p = TilePosition(i: held.from.i + (held.target.i - held.from.i) * k, j: held.from.j + (held.target.j - held.from.j) * k)
+        characters[index].position = p
+        characters[index].height = held.fromHeight + (spec.hang - held.fromHeight) * k
+        // 畫面上的橫向（單位）：等角的換算，和離地高度無關
+        held.swing.step(x: Double(IsoProjection.tileWidth / 2) * (p.i - p.j), dt: dt, spec: spec.swing)
+        characters[index].held = held
+        characters[index].rotation = Self.heldRotation(characters[index], held: held, spec: spec, at: now)
+        characters[index].mark = nearestFreeTile(to: p, except: index)
+    }
+
+    /// 被拎著這一刻整隻轉幾度（畫面上順時針為正）：往臉那邊斜（拎起來時花 `turnIn` 秒轉過去；左前的臉在左邊，往左下垂是逆時針）
+    /// 加上擺動。
+    private static func heldRotation(_ character: Character, held: Held, spec: CharacterMotions.Hold, at now: Double) -> Double {
+        let side: Double = character.facing == .frontRight || character.facing == .backRight ? 1 : -1
+        let k = spec.turnIn > 0 ? smooth((now - held.since) / spec.turnIn) : 1
+        return side * spec.tilt * k + held.swing.degrees
+    }
+
+    /// 放開：晃得夠大就甩出去（往晃的方向走 1～2 格、扣耐心），不然正常放下；落在最近的地板空格。
+    private mutating func release(_ index: Int, date: Date, now: Double, outputs: inout [Output]) {
+        guard let held = characters[index].held, characters[index].behavior.intent.isHeld,
+              let spec = characters[index].motions.motion(named: "held")?.hold else { return }
+        let fling = characters[index].interactions?.pickUp?.fling
+        let amplitude = held.swing.amplitude(spec.swing), direction = held.swing.direction(spec.swing)
+        let flung = fling.map { amplitude >= $0.aboveDegrees } ?? false
+        let p = characters[index].position
+        var target = p
+        if flung, let fling {
+            // 晃得越大走得越遠；畫面上的左右在地板上是 i、j 的對角方向
+            let k = min(1, max(0, (amplitude - fling.aboveDegrees) / max(spec.swing.maxDegrees - fling.aboveDegrees, 1e-9)))
+            let tiles = fling.tiles[0] + (fling.tiles[1] - fling.tiles[0]) * k, step = direction * tiles / 2.squareRoot()
+            target = TilePosition(i: p.i + step, j: p.j - step)
+        }
+        let tile = nearestFreeTile(to: target, except: index) ?? clamped(Tile(containing: p))
+        characters[index].landing = Landing(tile: tile, from: p, height: characters[index].height,
+                                            angle: characters[index].rotation, direction: direction)
+        characters[index].held = nil
+        if flung, let fling {
+            outputs.append(.flung(characters[index].id, at: date))
+            characters[index].patience?.spend(fling.patience, at: now)
+        }
+        input(characters[index].id, .released(flung: flung), now: now)
+        advanceLanding(index, now: now)
+    }
+
+    /// 放開後到落地：分段的動作播到哪一段，照那一段（或前面最近一段）的位移從放開的地方移到落地的格子，位移播完停在格子中心、離地 0。
+    /// 空中那一段（從放開的地方出發的那一段）整隻從放開那一刻的角度轉回 0，加上往甩的方向多轉 `spin`。
+    private mutating func advanceLanding(_ index: Int, now: Double) {
+        guard let landing = characters[index].landing, let playing = characters[index].playing, playing.intent.isLanding,
+              let name = playing.intent.motionName, let motion = characters[index].motions.motion(named: name),
+              let (stage, local) = motion.stage(at: now - playing.start) else { return }
+        let end = (at: landing.tile.center, height: 0.0)
+        guard let moving = motion.stages[...stage].lastIndex(where: { $0.travel != nil }),
+              let travel = motion.stages[moving].travel else {
+            characters[index].position = end.at
+            characters[index].height = end.height
+            characters[index].rotation = 0
+            characters[index].mark = nil
+            return
+        }
+        let point = { (place: CharacterMotions.Travel.Place) in
+            place == .release ? (at: landing.from, height: landing.height) : end
+        }
+        let time = moving == stage ? local : motion.stages[moving].duration
+        let (ratio, lift) = travel.at(time)
+        let a = point(travel.from), b = point(travel.to)
+        // 走到底時剛好停在終點（格子中心），不留內插的誤差
+        characters[index].position = ratio >= 1 ? b.at
+            : TilePosition(i: a.at.i + (b.at.i - a.at.i) * ratio, j: a.at.j + (b.at.j - a.at.j) * ratio)
+        characters[index].height = (ratio >= 1 ? b.height : a.height + (b.height - a.height) * ratio) + lift
+        let aloft = moving == stage && travel.from == .release && local < motion.stages[stage].duration
+        if aloft {
+            let u = local / motion.stages[stage].duration
+            characters[index].rotation = landing.angle * (1 - Self.smooth(u)) + landing.direction * motion.stages[stage].spin * sin(.pi * u)
+        } else {
+            characters[index].rotation = 0
+        }
+        characters[index].mark = aloft ? landing.tile : nil
+    }
+
+    /// 離地板上這一點最近的空格：站得上去（地板、沒有家具），別隻沒站在那裡、也沒有正要走過去（拎著的不算）。都沒有是 nil。
+    private func nearestFreeTile(to point: TilePosition, except index: Int) -> Tile? {
+        var taken = takenByOthers(except: index)
+        for i in characters.indices where i != index && !characters[i].behavior.intent.isHeld {
+            taken.insert(Self.whereabouts(of: characters[i]))
+        }
+        var best: (tile: Tile, distance: Double)?
+        for i in 0..<room.widthTiles {
+            for j in 0..<room.depthTiles {
+                let tile = Tile(i: i, j: j)
+                guard room.isWalkable(tile), !taken.contains(tile) else { continue }
+                let c = tile.center, d = (c.i - point.i) * (c.i - point.i) + (c.j - point.j) * (c.j - point.j)
+                if best.map({ d < $0.distance - 1e-12 }) ?? true { best = (tile, d) }
+            }
+        }
+        return best?.tile
+    }
+
+    /// 限制在地板裡的格子。
+    private func clamped(_ tile: Tile) -> Tile {
+        Tile(i: min(max(tile.i, 0), room.widthTiles - 1), j: min(max(tile.j, 0), room.depthTiles - 1))
+    }
+
+    /// 0～1 平滑地變化（超出範圍的停在兩端）。
+    private static func smooth(_ t: Double) -> Double {
+        let x = min(max(t, 0), 1)
+        return x * x * (3 - 2 * x)
     }
 
     // MARK: - 換睡姿、揍到同伴（ADR 0013）
@@ -672,6 +893,7 @@ nonisolated struct Simulation: Sendable {
         switch (previous, intent) {
         case (.stir(let played, let then)?, .sleep(let pose)) where then == pose: return played
         case (.dozeStir(let played)?, .doze): return played
+        case (.liftOff?, .held): return "liftOff"   // 剛拎起來播完接著拎著（ADR 0014）
         default: return nil
         }
     }
@@ -801,6 +1023,9 @@ nonisolated struct Simulation: Sendable {
     /// 兩隻同時要走進同一格時才不會撞在一起。
     private static func taken(by character: Character) -> Set<Tile> {
         if let bed = character.bed { return bed.holdsFloor ? [bed.floor] : [] }
+        // 拎著的不佔格子；放開後到落地佔住落地的那一格（ADR 0014）
+        if character.behavior.intent.isHeld { return [] }
+        if let landing = character.landing { return [landing.tile] }
         let p = character.position
         var tiles: Set<Tile> = [Tile(i: Int((p.i - 0.5).rounded(.down)), j: Int((p.j - 0.5).rounded(.down))),
                                 Tile(i: Int((p.i - 0.5).rounded(.up)), j: Int((p.j - 0.5).rounded(.up)))]

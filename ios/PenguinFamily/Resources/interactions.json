@@ -1,10 +1,11 @@
 {
-  "version": 2,
+  "version": 3,
   "reactions": {
     "facingOwner": [{ "motions": ["tiltLeft", "tiltRight"], "weight": 1 }],
     "facingAway": [{ "motions": ["startle"], "weight": 1 }]
   },
   "greeting": { "motion": "happyHello", "afterHours": 4 },
   "patience": { "motion": "annoyed", "max": 100, "perTap": 25, "recoverPerSecond": 5, "below": 20 },
-  "asleep": { "wakeChance": 0.2, "dozing": "dozeBumped" }
+  "asleep": { "wakeChance": 0.2, "dozing": "dozeBumped" },
+  "pickUp": { "fling": { "aboveDegrees": 20, "tiles": [1, 2], "patience": 25 } }
 }

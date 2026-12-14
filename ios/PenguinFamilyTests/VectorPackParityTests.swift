@@ -86,10 +86,12 @@ struct VectorPackParityTests {
         return (frame.transforms, rig.shownParts(frame.look, pose), pose, frame.look)
     }
 
-    /// 分段的動作那一段的片段，或用姿勢播的片段；造型要和對照檔的一樣。其他是 nil。
+    /// 分段的動作那一段的片段，或用姿勢播的片段；造型要和對照檔的一樣（沒寫造型的一段照面向播，ADR 0014）。其他是 nil。
     static func clip(_ sample: Golden.Sample, _ motion: CharacterMotions.Motion) -> MotionClip? {
         if let stage = sample.stage {
-            return motion.stages.indices.contains(stage) && motion.stages[stage].look == sample.facing ? motion.stages[stage].clip : nil
+            guard motion.stages.indices.contains(stage) else { return nil }
+            let st = motion.stages[stage]
+            return (st.look ?? sample.facing) == sample.facing ? st.clip : nil
         }
         return motion.look == sample.facing ? motion.clips[sample.facing] : nil
     }
@@ -140,7 +142,17 @@ struct VectorPackParityTests {
             let stages = try #require(try Self.load(pack).motions.motion(named: motion)).stages
             let compared = golden.samples.filter { $0.motion == motion }
             #expect(Set(compared.compactMap(\.stage)) == Set(stages.indices), "\(motion)")
-            #expect(Set(compared.map(\.facing)) == Set(stages.map(\.look)), "\(motion)")
+            #expect(Set(compared.map(\.facing)) == Set(stages.compactMap(\.look)), "\(motion)")
+        }
+        // 拎起來（ADR 0014）：只畫左前，右前翻過去一起比；放下、甩出去分段的每一段都比
+        for motion in ["liftOff", "held"] {
+            #expect(facings(motion) == ["frontLeft", "frontRight"], "\(motion)")
+        }
+        for motion in ["dropped", "flung"] {
+            let stages = try #require(try Self.load(pack).motions.motion(named: motion)).stages
+            let compared = golden.samples.filter { $0.motion == motion }
+            #expect(Set(compared.compactMap(\.stage)) == Set(stages.indices), "\(motion)")
+            #expect(facings(motion) == ["frontLeft", "frontRight"], "\(motion)")
         }
     }
 

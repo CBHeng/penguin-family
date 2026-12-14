@@ -3,7 +3,8 @@ import Foundation
 
 /// 一個箱庭在 App 裡的東西（ADR 0008）：模擬與它的驅動、畫面準備。`RoomView` 第一次出現時建一次，之後一直沿用。
 ///
-/// 手勢與遊戲迴圈都透過它：拖曳、捏合交給畫面準備（只動鏡頭）；點到角色時把「主人點了這一隻」送進模擬，
+/// 手勢與遊戲迴圈都透過它：拖曳、捏合交給畫面準備（動鏡頭）；拖曳拎起角色時（ADR 0014），畫面準備交出的拎起來、
+/// 手指換算成的地板上的點、放開都送進模擬（位置經過模擬）。點到角色時把「主人點了這一隻」送進模擬，
 /// 一起送離上一次點牠幾秒（模擬不讀時鐘，ADR 0008；打開 App 時從事件紀錄讀每隻最後一次被點的時間，之後這裡記著）。
 /// 模擬交出的事（輸出事件）由 `runner.onOutputs` 交給外面（例如事件紀錄）。
 final class RoomScene {
@@ -53,6 +54,9 @@ final class RoomScene {
         runner = SimulationRunner(simulation: simulation, now: now)
         builder = FrameBuilder(room: room, cast: cast.map { .init(id: $0.id, vector: $0.vector, motions: $0.motions) },
                                effects: effects)
+        builder.onPickUp = { [runner] id in runner.send(.pickUp(id, at: .now)) }
+        builder.onHoldAt = { [runner] id, point in runner.send(.holdAt(id, point)) }
+        builder.onRelease = { [runner] id in runner.send(.release(id, at: .now)) }
     }
 
     /// 主人點了畫面上的這一點：點到角色就重新計算閒置，並告訴模擬主人點了牠（`date` 是點的當下，記錄用）。

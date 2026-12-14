@@ -62,7 +62,8 @@ struct DozeTests {
 
     @Test func dozeIntentsPlayTheirOwnMotions() {
         #expect(CharacterBehavior.Intent.playing.compactMap(\.motionName) == ["hello", "sitDown", "doze", "standUp", "wakeStartled",
-                                                                                "climbIn", "sleep", "wakeTapped", "wakeRested"])
+                                                                                "climbIn", "sleep", "wakeTapped", "wakeRested",
+                                                                                "liftOff", "held", "dropped", "flung"])
     }
 
     // MARK: - 閒晃照睏意決定

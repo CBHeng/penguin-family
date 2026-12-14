@@ -6,15 +6,17 @@ import Foundation
 /// App 只照片段播，不分物種：加一種動物、加一個動作都不用改程式。每隻各一份（作者 2026-11-19 決定），
 /// 改一隻不影響另一隻。模擬讀動作的長度、播的時候轉向哪裡、一秒走幾格；畫面準備讀某一刻每個部件的樣子。
 ///
-/// 格式（第 5 版，ADR 0013；第 2～4 版也讀得懂：第 2 版沒有循環的動作，片段也沒有換部件與特效；第 3 版沒有姿勢與分段；
-/// 第 4 版沒有事件標記）：
+/// 格式（第 6 版，ADR 0014；第 2～5 版也讀得懂：第 2 版沒有循環的動作，片段也沒有換部件與特效；第 3 版沒有姿勢與分段；
+/// 第 4 版沒有事件標記；第 5 版沒有拎起來）：
 /// ```
 /// { "version": 5,
 ///   "motions": { "hello": { "duration": 2.8, "facing": "front", "clips": { "front": <片段> } },
 ///                "doze": { "cycle": 9, "clips": { "front": <片段>, "frontLeft": <片段>, "backLeft": <片段> } },
 ///                "sleep": { "cycle": 8, "look": "lieBack", "clips": { "lieBack": <片段> } },
 ///                "climbIn": { "stages": [{ "look": "backLeft", "duration": 1, "clip": <片段>, "travel": <位移> }, ...] },
-///                "kick": { "duration": 1.2, "look": "lieSpread", "clips": { "lieSpread": <片段> }, "cues": { "hit": 0.45 } } },
+///                "kick": { "duration": 1.2, "look": "lieSpread", "clips": { "lieSpread": <片段> }, "cues": { "hit": 0.45 } },
+///                "held": { "cycle": 2, "clips": { "frontLeft": <片段> }, "hold": <捏的地方與擺動> },
+///                "flung": { "stages": [{ "duration": 0.45, "clip": <片段>, "spin": 30, "travel": { "from": "release", "to": "landing", ... } }, ...] } },
 ///   "gaits": { "slow": { "tilesPerSecond": 0.5, "cycle": 1, "clips": { "frontLeft": <片段>, "backLeft": <片段> } },
 ///              "fast": { ... } } }
 /// ```
@@ -27,14 +29,19 @@ import Foundation
 ///   段與段之間直接切換。片段是畫好的方向的座標，`look` 是翻轉的方向時由造型翻轉。
 /// - 一次性的動作可以寫 `cues`（ADR 0013）：事件標記的名稱 → 第幾秒。模擬播到那一刻送出事件（例如揍到同伴的 `hit`），
 ///   標記的意思由模擬決定，動作資料只說什麼時候。
+/// - 拎起來（ADR 0014）：被拎著的動作寫 `hold`（`Hold`：捏的地方、離地多高、斜幾度、擺動的數字），模擬照它算整隻的轉動。
+///   分段的一段可以不寫 `look`，照角色現在的面向播（片段是那個方向畫好的來源）；可以寫 `spin`（空中往甩的方向多轉幾度）。
+///   位移多兩個地方：放開的地方（`release`）與落地的格子（`landing`）。
 /// - 步態的 `cycle` 是片段一個循環幾秒；沒有片段的方向（例如只有正面的造型）照速度平移、不動手腳。
 nonisolated struct CharacterMotions: Equatable, Sendable {
-    static let supportedVersion = 5
-    /// 讀得懂的版本：第 2 版（ADR 0009）、第 3 版（ADR 0010）、第 4 版（ADR 0011）與第 5 版（ADR 0013）。
-    static let readableVersions = 2...5
+    static let supportedVersion = 6
+    /// 讀得懂的版本：第 2 版（ADR 0009）、第 3 版（ADR 0010）、第 4 版（ADR 0011）、第 5 版（ADR 0013）與第 6 版（ADR 0014）。
+    static let readableVersions = 2...6
 
     /// 去床上睡要的動作（ADR 0011）：少一個就不會去睡，只打瞌睡。
     static let sleepMotions = ["climbIn", "sleep", "wakeTapped", "wakeRested"]
+    /// 拎起來要的動作（ADR 0014）：少一個就拎不起來。
+    static let pickUpMotions = ["liftOff", "held", "dropped", "flung"]
 
     /// 一個動作：播多久（或一個循環多久）、播的時候轉向哪裡、每個畫好的方向一段片段。
     struct Motion: Equatable, Sendable {
@@ -52,19 +59,21 @@ nonisolated struct CharacterMotions: Equatable, Sendable {
         var stages: [Stage] = []
         /// 事件標記（ADR 0013）：名稱 → 第幾秒；只有一次性的動作有。
         var cues: [String: Double] = [:]
+        /// 被拎著（ADR 0014）：捏的地方與擺動；其他動作是 nil。
+        var hold: Hold? = nil
 
         /// 一直循環、不會播完。
         var loops: Bool { cycle != nil }
 
         /// 指定要用的造型（姿勢與分段的每一段，ADR 0011）；照面向播的不列。render 照它先準備姿勢的貼圖（ADR 0012）。
-        var looks: [String] { (look.map { [$0] } ?? []) + stages.map(\.look) }
+        var looks: [String] { (look.map { [$0] } ?? []) + stages.compactMap(\.look) }
 
         /// 第 `t` 秒（從開始播算起）的樣子：一次性的停在兩端，循環的接回開頭，分段的看那一刻在哪一段。
-        /// 造型沒有這個方向或姿勢、或這個方向沒有片段時是 nil。
+        /// 造型沒有這個方向或姿勢、或這個方向沒有片段時是 nil。分段的一段沒寫造型時照面向（ADR 0014）。
         func pose(facing: Facing, rig: VectorRig, at t: Double) -> CharacterPose? {
             if let (index, local) = stage(at: t) {
-                let stage = stages[index]
-                return rig.look(stage.look) == nil ? nil : CharacterPose(look: stage.look, clip: stage.clip, at: local, cycle: nil)
+                let stage = stages[index], look = stage.look ?? facing.rawValue
+                return rig.look(look) == nil ? nil : CharacterPose(look: look, clip: stage.clip, at: local, cycle: nil)
             }
             let name = look ?? facing.rawValue
             guard let source = rig.look(name)?.source, let clip = clips[source] else { return nil }
@@ -89,12 +98,48 @@ nonisolated struct CharacterMotions: Equatable, Sendable {
 
     /// 分段的動作的一段（ADR 0011）。
     struct Stage: Equatable, Sendable {
-        /// 方向或姿勢的名稱。
-        var look: String
+        /// 方向或姿勢的名稱；nil 照角色現在的面向（ADR 0014，片段是那個方向畫好的來源）。
+        var look: String?
         var duration: Double
         var clip: MotionClip
         /// 這一段的位移；nil 停在原地。
         var travel: Travel? = nil
+        /// 空中往甩的方向多轉幾度（ADR 0014，只有甩出去的空中那一段有）；其他是 0。
+        var spin: Double = 0
+    }
+
+    /// 被拎著（ADR 0014）：捏的地方與擺動。模擬照它算整隻的轉動（往臉那邊斜、跟著手指擺），畫面準備以捏的地方為中心轉。
+    struct Hold: Equatable, Sendable {
+        /// 跟著手指擺的鐘擺。
+        struct Swing: Equatable, Sendable {
+            /// 自己擺的快慢（每秒幾次）。
+            var hz: Double
+            /// 越大停得越快。
+            var damping: Double
+            /// 最多擺幾度。
+            var maxDegrees: Double
+            /// 捏的地方到重心多遠（單位）。
+            var length: Double
+            /// 手指的加速度乘多少。
+            var gain: Double
+        }
+
+        /// 捏的地方：畫好的方向（片段的來源）的畫布座標。翻轉的方向由畫面準備翻過去。
+        var x: Double
+        var y: Double
+        /// 拎著時腳離地多高（單位）。
+        var hang: Double
+        /// 往臉那邊斜幾度。
+        var tilt: Double
+        /// 拎起來時花幾秒轉成斜的。
+        var turnIn: Double
+        var swing: Swing
+
+        /// 數字合不合理。
+        var isValid: Bool {
+            [x, y, hang, tilt, turnIn, swing.hz, swing.damping, swing.maxDegrees, swing.length, swing.gain].allSatisfy(\.isFinite)
+                && hang >= 0 && turnIn >= 0 && swing.hz > 0 && swing.damping >= 0 && swing.maxDegrees > 0 && swing.length > 0
+        }
     }
 
     /// 位移（ADR 0011）：從箱庭的一個地方到另一個地方。動作資料只說「這一刻走到幾分之幾、另外離地多高」，
@@ -108,6 +153,10 @@ nonisolated struct CharacterMotions: Equatable, Sendable {
             case edge
             /// 床位。
             case slot
+            /// 放開的地方：放開那一刻被拎著的位置與離地高度（ADR 0014）。
+            case release
+            /// 落地的格子的中心（ADR 0014，模擬挑的）。
+            case landing
         }
 
         struct Key: Equatable, Sendable {
@@ -197,6 +246,7 @@ nonisolated struct CharacterMotions: Equatable, Sendable {
             guard motion.duration.isFinite, motion.duration > 0 else { throw CharacterMotionsError.invalid("\(name).duration") }
             if let cycle = motion.cycle, !(cycle.isFinite && cycle > 0) { throw CharacterMotionsError.invalid("\(name).cycle") }
             if !motion.stages.isEmpty, motion.loops || !motion.clips.isEmpty { throw CharacterMotionsError.invalid("\(name).stages") }
+            if let hold = motion.hold, !hold.isValid { throw CharacterMotionsError.invalid("\(name).hold") }
             // 事件標記只給一次性的動作，時間在動作裡面
             for (cue, time) in motion.cues.sorted(by: { $0.key < $1.key })
             where motion.loops || !(time.isFinite && time >= 0 && time <= motion.duration) {
@@ -211,6 +261,7 @@ nonisolated struct CharacterMotions: Equatable, Sendable {
                 if let travel = stage.travel, !travel.isValid(length: stage.duration) {
                     throw CharacterMotionsError.invalid("\(label).travel")
                 }
+                guard stage.spin.isFinite else { throw CharacterMotionsError.invalid("\(label).spin") }
             }
             for (facing, clip) in motion.clips.sorted(by: { $0.key < $1.key }) {
                 if let part = clip.problem(length: motion.cycle ?? motion.duration, loops: motion.loops) {
@@ -234,14 +285,19 @@ nonisolated struct CharacterMotions: Equatable, Sendable {
 
     /// 片段用到的方向、姿勢與部件（含顯示或藏起來的部件），造型裡都有嗎；對不上時回傳哪裡（例如 `hello.front.arm`）。
     /// 片段只能用畫好的方向或姿勢（翻轉的方向由造型從來源翻過去；分段的動作可以指定翻轉的方向，片段照樣是來源的）。
+    /// 分段的一段沒寫造型時（ADR 0014，照面向播），片段的部件要在某一個畫好的方向裡都有。
     /// 特效的名稱不在這裡檢查：沒有那個形狀時畫面準備直接不畫。
     func problem(with rig: VectorRig) -> String? {
         for (name, motion) in motions.sorted(by: { $0.key < $1.key }) {
             if let look = motion.look, rig.look(look) == nil { return "\(name).look" }
-            for (i, stage) in motion.stages.enumerated() where rig.look(stage.look) == nil { return "\(name).stages[\(i)].look" }
+            for (i, stage) in motion.stages.enumerated() where stage.look.map({ rig.look($0) == nil }) ?? false {
+                return "\(name).stages[\(i)].look"
+            }
         }
         let staged = motions.flatMap { name, motion in
-            motion.stages.enumerated().map { ("\(name).stages[\($0.offset)]", rig.look($0.element.look)?.source ?? "", $0.element.clip) }
+            motion.stages.enumerated().map { offset, stage in
+                ("\(name).stages[\(offset)]", stage.look.map { rig.look($0)?.source ?? "" } ?? Self.source(of: stage.clip, in: rig), stage.clip)
+            }
         }
         let clips = staged + motions.flatMap { name, motion in motion.clips.map { ("\(name).\($0.key)", $0.key, $0.value) } }
             + CharacterBehavior.Pace.allCases.flatMap { pace in
@@ -253,6 +309,15 @@ nonisolated struct CharacterMotions: Equatable, Sendable {
             if let part = clip.visible.keys.sorted().first(where: { drawn.parts[$0] == nil }) { return "\(label).visible.\(part)" }
         }
         return nil
+    }
+
+    /// 沒寫造型的一段（ADR 0014）：片段的部件都在裡面的第一個畫好的方向；都沒有時是空字串（`problem` 回報那一段）。
+    private static func source(of clip: MotionClip, in rig: VectorRig) -> String {
+        let names = Set(clip.tracks.keys).union(clip.visible.keys)
+        return Facing.allCases.map(\.rawValue).first { name in
+            guard let drawn = rig.drawn(name) else { return false }
+            return names.allSatisfy { drawn.parts[$0] != nil }
+        } ?? ""
     }
 }
 
@@ -269,7 +334,7 @@ nonisolated extension CharacterMotions: Decodable {
 }
 
 nonisolated extension CharacterMotions.Motion: Decodable {
-    private enum CodingKeys: String, CodingKey { case duration, facing, clips, cycle, look, stages, cues }
+    private enum CodingKeys: String, CodingKey { case duration, facing, clips, cycle, look, stages, cues, hold }
 
     /// 循環的動作可以只寫 `cycle`，這時 `duration` 等於它；分段的不寫，是每一段加起來。
     init(from decoder: Decoder) throws {
@@ -287,18 +352,23 @@ nonisolated extension CharacterMotions.Motion: Decodable {
                   cycle: cycle,
                   look: try c.decodeIfPresent(String.self, forKey: .look),
                   stages: stages,
-                  cues: try c.decodeIfPresent([String: Double].self, forKey: .cues) ?? [:])
+                  cues: try c.decodeIfPresent([String: Double].self, forKey: .cues) ?? [:],
+                  hold: try c.decodeIfPresent(CharacterMotions.Hold.self, forKey: .hold))
     }
 }
 
+nonisolated extension CharacterMotions.Hold: Decodable {}
+nonisolated extension CharacterMotions.Hold.Swing: Decodable {}
+
 nonisolated extension CharacterMotions.Stage: Decodable {
-    private enum CodingKeys: String, CodingKey { case look, duration, clip, travel }
+    private enum CodingKeys: String, CodingKey { case look, duration, clip, travel, spin }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(look: try c.decode(String.self, forKey: .look), duration: try c.decode(Double.self, forKey: .duration),
+        self.init(look: try c.decodeIfPresent(String.self, forKey: .look), duration: try c.decode(Double.self, forKey: .duration),
                   clip: try c.decode(MotionClip.self, forKey: .clip),
-                  travel: try c.decodeIfPresent(CharacterMotions.Travel.self, forKey: .travel))
+                  travel: try c.decodeIfPresent(CharacterMotions.Travel.self, forKey: .travel),
+                  spin: try c.decodeIfPresent(Double.self, forKey: .spin) ?? 0)
     }
 }
 

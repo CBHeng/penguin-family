@@ -189,4 +189,11 @@ nonisolated struct IsoProjection: Sendable {
         let p = screen(position.i, position.j)
         return ScenePoint(x: p.x, y: p.y)
     }
+
+    /// 箱庭上的一點（當作高度 0）是地板的哪一點：`feet` 反過來算。可以在地板外面（ADR 0014，拎著時手指的位置換成地板上的點）。
+    func position(at point: ScenePoint) -> TilePosition {
+        let a = (point.x - Double(room.depthTiles * Self.tileWidth / 2)) / Double(Self.tileWidth / 2)    // i − j
+        let b = (point.y - Double(room.wallHeight)) / Double(Self.tileHeight / 2)                       // i + j
+        return TilePosition(i: (a + b) / 2, j: (b - a) / 2)
+    }
 }

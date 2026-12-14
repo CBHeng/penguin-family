@@ -365,14 +365,18 @@ struct FrameBuilderTests {
         #expect(woke == 3)                                // 有變化就叫醒遊戲迴圈
     }
 
-    @Test func dragStartingOnEitherCharacterDoesNotScroll() throws {
+    /// 拎不起來的角色（快照說不行，例如沒有拎起來的動作）：從牠身上開始拖照樣捲動（ADR 0014）。拎得起來的見 `PickUpTests`。
+    @Test func dragStartingOnACharacterThatCannotBePickedUpScrolls() throws {
         for (id, position) in zip(Self.ids, Self.positions) {
             let builder = try Self.builder()
             Self.build(builder, Self.standing)
             let before = builder.camera
+            var picked: [CharacterID] = []
+            builder.onPickUp = { picked.append($0) }
             builder.panChanged(translation: CGSize(width: 30, height: 0),
                                startLocation: try Self.onCharacter(builder, at: position), now: 0)
-            #expect(builder.camera == before, "從 \(id.rawValue) 身上開始拖")
+            #expect(builder.camera != before, "從 \(id.rawValue) 身上開始拖")
+            #expect(picked.isEmpty && builder.holding == nil)
         }
     }
 

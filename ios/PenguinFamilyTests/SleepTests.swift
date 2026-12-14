@@ -195,7 +195,7 @@ struct SleepTests {
                 return error as? CharacterMotionsError
             }
         }
-        #expect(problem("\"version\": 4", "\"version\": 6") == .unsupportedVersion(6))
+        #expect(problem("\"version\": 4", "\"version\": 7") == .unsupportedVersion(7))
         #expect(problem("[0.5, 0.5, 5], [1, 1, 0]", "[0.5, 0.5, 5], [1, 0.9, 0]") == .invalid("climbIn.stages[0].travel"))   // 沒走到底
         #expect(problem("[0.5, 0.5, 5], [1, 1, 0]", "[0.5, 0.5, 5], [2, 1, 0]") == .invalid("climbIn.stages[0].travel"))     // 超過那一段
         #expect(problem("\"look\": \"lie\", \"duration\": 0.5", "\"look\": \"lie\", \"duration\": 0") == .invalid("climbIn.stages[2].duration"))

@@ -16,6 +16,9 @@
 ///   睡覺時被點：揉眼睛下床 →（播完）→ 待機（ADR 0011）。走去床邊是一般的移動。睡覺也是循環的動作。
 /// - 睡覺帶睡姿的動作名稱（ADR 0013）：上床後是仰睡（`sleep`），睡一陣子翻身換睡姿（模擬送 `.turnOver`）；
 ///   睡著時的一次性動作（揍到同伴、被揍到）播完接著睡指定的睡姿。播的時候被點、睡飽，和睡覺時一樣（睡飽等回到睡姿再算）。
+/// - 拎起來（ADR 0014）：待機、站著、移動中、反應中 →（主人拎起來）→ 剛拎起來 →（播完）→ 被拎著（循環）→（放開）→
+///   正常放下或甩出去 →（播完）→ 待機。移動、反應都直接打斷，放下後不接著走原本的路。被拎著、放下時點牠不理。
+///   什麼時候拎得起來、放開時是放下還是甩出去，由模擬決定。
 /// 要牠走去哪、站多久、什麼時候打瞌睡或睡覺由閒晃（`WanderRoutine`）決定，什麼時候醒來由模擬照睏意決定。
 /// 反應、自己醒來、驚醒、上床、下床時再點不理（上下床作者 2026-11-24 決定）。連戳、離開一陣子後的開心哈囉、
 /// 醒來後接著播的反應都由模擬記著，到時候再送 `.reactRequested`，這裡不記。
@@ -60,6 +63,14 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
         case wakeTapped
         /// 睡飽：換成坐著伸懶腰，再下床。
         case wakeRested
+        /// 剛被拎起來（ADR 0014）：播完接著被拎著。
+        case liftOff
+        /// 被拎著：循環的動作，直到放開。
+        case held
+        /// 放開、正常放下：從放開的地方掉到落地的格子，縮了再彈回。
+        case dropped
+        /// 放開時甩出去：飛到落地的格子，屁股坐地，再站起來。
+        case flung
 
         /// 這個意圖要播的動作（角色動作資料裡的名稱）；待機、移動、站著不播。
         /// 角色沒有這個動作時，模擬當作馬上播完。
@@ -76,6 +87,10 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
             case .stir(let name, _): name
             case .wakeTapped: "wakeTapped"
             case .wakeRested: "wakeRested"
+            case .liftOff: "liftOff"
+            case .held: "held"
+            case .dropped: "dropped"
+            case .flung: "flung"
             case .idle, .move, .stand: nil
             }
         }
@@ -87,7 +102,7 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
 
         /// 會播動作的意圖（反應只列哈囉），依動作名稱找意圖用（例如測試拿動作資料比對）。
         static let playing: [Intent] = [.hello, .sitDown, .doze, .standUp, .wakeStartled,
-                                        .climbIn, .firstSleep, .wakeTapped, .wakeRested]
+                                        .climbIn, .firstSleep, .wakeTapped, .wakeRested, .liftOff, .held, .dropped, .flung]
 
         /// 正在播反應。
         var isReaction: Bool {
@@ -107,6 +122,30 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
         var isAsleep: Bool {
             switch self {
             case .sleep, .stir: true
+            default: false
+            }
+        }
+
+        /// 被主人拎著（剛拎起來、被拎著，ADR 0014）：不佔格子、跟著手指。
+        var isHeld: Bool {
+            switch self {
+            case .liftOff, .held: true
+            default: false
+            }
+        }
+
+        /// 放開後正在放下或甩出去（ADR 0014）。
+        var isLanding: Bool {
+            switch self {
+            case .dropped, .flung: true
+            default: false
+            }
+        }
+
+        /// 拎得起來的時候（ADR 0014）：待機、站著、移動中、反應中。
+        var canBePickedUp: Bool {
+            switch self {
+            case .idle, .stand, .move, .react: true
             default: false
             }
         }
@@ -146,6 +185,10 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
         case turnOver(String)
         /// 睡著時播一次性的動作，播完接著睡 `then`（揍到同伴、被揍到，模擬決定，ADR 0013）。
         case stirRequested(String, then: String)
+        /// 主人把牠拎起來（ADR 0014，模擬先確認拎得起來）。
+        case pickedUp
+        /// 主人放開：`flung` 是甩出去（晃得夠大，模擬決定），不然是正常放下。
+        case released(flung: Bool)
     }
 
     private(set) var intent: Intent = .idle
@@ -160,7 +203,8 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
         // 移動被點打斷：記下這段路；反應播完、接回去之後就清掉
         if case .move = intent, next.isReaction {
             interruptedMove = intent
-        } else if intent.isReaction {
+        } else if intent.isReaction || next.isHeld {
+            // 被拎起來：放下後不接著走原本的路（ADR 0014）
             interruptedMove = nil
         }
         intent = next
@@ -169,6 +213,16 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
 
     /// 這個輸入會讓意圖變成什麼；不理時是 nil。
     private func transition(_ input: Input) -> Intent? {
+        // 拎起來（ADR 0014）另外處理：拎著、放下時其他事都不理（點牠也不理）
+        switch input {
+        case .pickedUp: return intent.canBePickedUp ? .liftOff : nil
+        case .released(let flung): return intent.isHeld ? (flung ? .flung : .dropped) : nil
+        default: break
+        }
+        if intent.isHeld || intent.isLanding {
+            if input == .motionFinished { return intent == .liftOff ? .held : intent.isLanding ? .idle : nil }
+            return nil
+        }
         switch (intent, input) {
         case (.idle, .ownerTapped), (.stand, .ownerTapped), (.move, .ownerTapped):
             // 站著（發呆、東張西望）也算閒著，被點就打招呼；移動中被點當場停下打招呼
@@ -225,7 +279,9 @@ nonisolated struct CharacterBehavior: Equatable, Sendable {
             // 播放中再點不重來，播完才能再反應（連戳由模擬記著）
             return nil
         case (_, .moveRequested), (_, .standRequested), (_, .dozeRequested), (_, .dozeEnded), (_, .sleepRequested), (_, .sleepEnded),
-             (_, .reactRequested), (_, .turnOver), (_, .stirRequested):
+             (_, .reactRequested), (_, .turnOver), (_, .stirRequested), (_, .pickedUp), (_, .released),
+             (.liftOff, _), (.held, _), (.dropped, _), (.flung, _):
+            // 拎起來的輸入與拎著、放下時的事在上面處理過了
             // 正在做別的事，做完才接下一件
             return nil
         case (_, .motionFinished), (_, .arrived):
