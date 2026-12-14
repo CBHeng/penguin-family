@@ -7,6 +7,10 @@ import SwiftData
 nonisolated enum EventKind: String, Sendable, CaseIterable {
     /// 主人點了角色一下（不論牠當下有沒有回應）。
     case ownerTapped
+    /// 主人把角色拎起來（ADR 0014；不給拎、拎不起來時不記）。
+    case pickedUp
+    /// 放開時甩出去了（ADR 0014）。
+    case flung
 }
 
 /// 事件紀錄（Event Log）的一筆：箱庭裡發生過的一件事。只存在手機上（ADR 0003）。

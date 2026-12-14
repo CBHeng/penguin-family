@@ -12,6 +12,10 @@ import Foundation
 /// - **不分物種**（ADR 0009）：照每隻的動作資料找片段、播到這一刻，不知道是哪種動物、哪個動作。造型沒有某個方向時
 ///   （例如灰色剪影沒有斜向）面向鏡頭。缺角色包的替身在交給這裡之前就換好了（`StandIn`）。
 /// - **鏡頭**：一開始對準第一隻的身體中央；閒置後慢慢回到第一隻身邊（作者 2026-11-19 決定），第一隻不在台上時看下一隻。
+/// - **拎起來**（ADR 0014）：拖曳從角色身上開始時，照快照的「拎不拎得起來」決定拎還是捲動。拎著時牠整隻掛在指尖上方
+///   （不被手指蓋住），把手指換算成牠正下方的地板上的點，交給外面送進模擬（位置經過模擬，作者 2026-12-02 決定）；
+///   手指或牠靠近畫面邊緣時鏡頭往那邊捲，手指沒動也照樣送。
+///   快照的整隻轉動以被拎著的動作的捏的地方為中心套在所有部件外面；拎著、在空中的畫在最前面；落點畫成地板上的共用特效。
 ///
 /// 在主執行緒用。手勢改了呈現狀態時呼叫 `onChange` 叫醒遊戲迴圈。時間由外面給（模擬的時間與真實時間），可以單獨測試。
 final class FrameBuilder {
@@ -19,6 +23,14 @@ final class FrameBuilder {
     static let idleSecondsBeforeReturn: Double = 5
     /// 回去時，以每秒 60 格計，每格走剩下距離的多少；更新率不同時換算成相同的速度。實機上調。
     static let returnStepPer60Hz: Double = 0.08
+    /// 拎著時，手指（上邊看捏的地方）離畫面邊緣幾 pt 以內鏡頭往那邊捲；最快每秒捲幾 pt（越靠邊越快，ADR 0014）。實機上調。
+    static let edgeScroll = (margin: 48.0, pointsPerSecond: 240.0)
+    /// 拎著時整隻掛在指尖上方、不被手指蓋住（作者 2026-12-03 決定）：腳底比手指再高幾 pt（留給指尖）。實機上調。
+    static let fingertipClearance = 25.0
+    /// 送了「拎起來」幾秒後快照還不是拎著，就當作模擬沒接受（例如那一刻牠剛好開始坐下），這次拖曳改成捲動。
+    static let pickUpTimeout = 0.25
+    /// 落點的共用特效與透明度（ADR 0014）。
+    static let landingMarks = [(name: "landingTile", alpha: 0.25), (name: "landingShadow", alpha: 0.28)]
 
     /// 後台名單的一隻：身分、造型與動作。名單的順序就是一家的順序，最前面的是第一隻。
     struct CastMember {
@@ -39,6 +51,13 @@ final class FrameBuilder {
         let height: Double
         /// 角色這一格的方向與每個部件的樣子；其他是 nil。
         var pose: CharacterPose? = nil
+        /// 整隻轉幾度與中心（角色畫布座標，ADR 0014）；不轉是 nil。
+        var turn: (degrees: Double, pivot: VectorRig.Point)? = nil
+
+        static func == (a: Sprite, b: Sprite) -> Bool {
+            a.key == b.key && a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height && a.pose == b.pose
+                && a.turn?.degrees == b.turn?.degrees && a.turn?.pivot == b.turn?.pivot
+        }
     }
 
     /// 箱庭怎麼對到畫面：畫面左上角對著箱庭的哪一點（單位），每個單位幾 pt。
@@ -72,6 +91,10 @@ final class FrameBuilder {
         /// 在第幾件家具上；在地板上是 nil。
         let support: Int?
         let pose: CharacterPose
+        /// 整隻轉幾度（ADR 0014）。
+        let rotation: Double
+        /// 被拎著、或放開後還在空中：畫在所有東西前面，不算觸控範圍。
+        let aloft: Bool
     }
 
     let room: RoomLayout
@@ -103,13 +126,23 @@ final class FrameBuilder {
     private var needsFocus = false
     /// 這次拖曳上一次的手指移動量；不在拖曳時是 nil。
     private var lastDrag: CGSize?
-    /// 這次拖曳是從角色身上開始的：留給之後的「拎起來」，不捲動。
-    private var dragStartedOnCharacter = false
     private var pinchStart: (zoom: Double, center: (x: Double, y: Double))?
     private var lastTouch = -Double.infinity
     private var lastBuild: Double?
-    /// 上一格畫的角色，前面（離主人近）的在前；點擊判斷用。
+    /// 上一格畫的角色，前面（離主人近）的在前；點擊判斷用（拎著、在空中的不算）。
     private var lastCharacters: [Sprite] = []
+    /// 最新的快照：拖曳開始時看拎不拎得起來（ADR 0014）。
+    private var latest: SimulationSnapshot?
+    /// 正在拎著的角色、拎起來時轉成的方向、送「拎起來」的時間（真實時間）；沒在拎是 nil。
+    private(set) var holding: CharacterID?
+    private var holdingFacing: Facing = .frontLeft
+    private var holdStarted = 0.0
+    /// 這次拖曳手指在畫面上的位置；沒在拖曳是 nil。
+    private var finger: CGPoint?
+    /// 拎起來、拎著時手指換算成的地板上的點、放開（ADR 0014）：由外面送進模擬。
+    var onPickUp: (CharacterID) -> Void = { _ in }
+    var onHoldAt: (CharacterID, TilePosition) -> Void = { _, _ in }
+    var onRelease: (CharacterID) -> Void = { _ in }
 
     init(room: RoomLayout, cast: [CastMember], effects: EffectLibrary = .empty) {
         self.room = room
@@ -151,6 +184,8 @@ final class FrameBuilder {
     func build(previous: SimulationSnapshot?, current: SimulationSnapshot, at time: Double, now: Double) -> Frame {
         let elapsed = lastBuild.map { min(max(now - $0, 0), 0.1) } ?? (1.0 / 60)
         lastBuild = now
+        latest = current
+        followHeld(current, now: now, elapsed: elapsed)
         let placed = place(previous: previous, current: current, at: time)
         focus = focus(of: placed)
         hasBuilt = true
@@ -177,15 +212,71 @@ final class FrameBuilder {
         }
 
         let sprites = order(placed)
+        let aloft = Set(placed.filter(\.aloft).map(\.id))
         lastCharacters = Array(sprites.filter { sprite in
-            if case .character = sprite.key { return true }
+            if case .character(let id) = sprite.key { return !aloft.contains(id) }
             return false
         }.reversed())
         let keepRunning = returning || lastDrag != nil || pinchStart != nil
         if !keepRunning { lastBuild = nil }   // 停下來再醒來時，不把停下來的時間算成一大步
         let wanted = wantedLooks(current)
-        return Frame(sprites: sprites, drawList: viewTransform.map { drawList(sprites, $0, wanted: wanted) },
+        let marks = current.characters.compactMap(\.landing).map { iso.feet(at: $0.center) }
+        return Frame(sprites: sprites, drawList: viewTransform.map { drawList(sprites, $0, wanted: wanted, marks: marks) },
                      keepRunning: keepRunning, wakeAt: keepRunning ? nil : wakeAt)
+    }
+
+    /// 拎著時每一格（ADR 0014）：送「拎起來」一陣子後快照還不是拎著，就當作模擬沒接受、改成捲動；
+    /// 靠近畫面邊緣時鏡頭往那邊捲，捲了就把手指重新換算成地板上的點送出去。牠掛在手指上方，所以上邊看捏的地方，
+    /// 不然往上拖時牠先出畫面；其他三邊看手指。
+    private func followHeld(_ current: SimulationSnapshot, now: Double, elapsed: Double) {
+        guard let id = holding else { return }
+        let held: Bool
+        if case .motion(let intent, _)? = current.character(id)?.activity { held = intent.isHeld } else { held = false }
+        if !held {
+            if now - holdStarted > Self.pickUpTimeout { holding = nil }
+            return
+        }
+        guard let finger, let grip = gripPoint(finger: finger, id: id), var moved = camera, viewport.width > 0 else { return }
+        let margin = Self.edgeScroll.margin, speed = Self.edgeScroll.pointsPerSecond / zoom
+        let push = { (distance: Double) in distance < margin ? (margin - max(distance, 0)) / margin : 0 }
+        let dx = (push(viewport.width - finger.x) - push(finger.x)) * speed * elapsed
+        let dy = (push(viewport.height - finger.y) - push(grip.y)) * speed * elapsed
+        guard dx != 0 || dy != 0 else { return }
+        moved.moveTo(x: moved.centerX + dx, y: moved.centerY + dy)
+        guard moved != camera else { return }
+        camera = moved
+        if let point = heldPoint(finger: finger, id: id) { onHoldAt(id, point) }
+    }
+
+    /// 拎著時手指在畫面上的點 → 牠正下方的地板上的點：捏的地方（`gripPoint`）往下到站直時的腳底，再往下 `hang` 就是地板
+    /// （ADR 0014）。這隻沒有被拎著的動作時是 nil。
+    func heldPoint(finger: CGPoint, id: CharacterID) -> TilePosition? {
+        guard let transform = viewTransform, let held = heldShape(id), let grip = gripPoint(finger: finger, id: id) else { return nil }
+        let gx = transform.topLeftX + grip.x / transform.pointsPerUnit
+        let gy = transform.topLeftY + grip.y / transform.pointsPerUnit
+        return iso.position(at: ScenePoint(x: gx + held.feet.x - held.pivot.x, y: gy + held.feet.y - held.pivot.y + held.hang))
+    }
+
+    /// 拎著時捏的地方（被拎著的動作的 `hold`）在畫面上的點：手指正上方，站直時的腳底比手指高 `fingertipClearance`，
+    /// 整隻掛在指尖上方、不被手指蓋住（作者 2026-12-03 決定）。這隻沒有被拎著的動作時是 nil。
+    func gripPoint(finger: CGPoint, id: CharacterID) -> CGPoint? {
+        guard let transform = viewTransform, let held = heldShape(id) else { return nil }
+        return CGPoint(x: finger.x,
+                       y: finger.y - (held.feet.y - held.pivot.y) * transform.pointsPerUnit - Self.fingertipClearance)
+    }
+
+    /// 拎著的那隻的捏的地方（這次拎著的方向，翻轉的方向翻過去）、站直時的腳底、離地多高。
+    private func heldShape(_ id: CharacterID) -> (pivot: VectorRig.Point, feet: VectorRig.Point, hang: Double)? {
+        guard let rig = castRigs[id], let hold = castMotions[id]?.motion(named: "held")?.hold,
+              let pivot = Self.holdPivot(hold, rig: rig, look: holdingFacing.rawValue),
+              let look = rig.look(holdingFacing.rawValue), let drawn = rig.drawn(look.source) else { return nil }
+        return (pivot, drawn.feet, hold.hang)
+    }
+
+    /// 捏的地方在這個方向的畫布上哪裡：畫好的方向照 `hold`，翻轉的方向以腳底中心左右翻過去。
+    static func holdPivot(_ hold: CharacterMotions.Hold, rig: VectorRig, look name: String) -> VectorRig.Point? {
+        guard let look = rig.look(name), let drawn = rig.drawn(look.source) else { return nil }
+        return VectorRig.Point(x: look.mirror == nil ? hold.x : 2 * drawn.feet.x - hold.x, y: hold.y)
     }
 
     /// 台上每一隻正在播與已經排定接下來會播的動作用到的造型（ADR 0012）：render 照它先在背景畫好姿勢。
@@ -234,9 +325,13 @@ final class FrameBuilder {
             let pose = Self.pose(of: character, before: before, alpha: alpha, at: time, rig: rig,
                                  motions: castMotions[character.id] ?? .still)
             let ground = iso.feet(at: position)
+            let rotation = before.map { $0.rotation + (character.rotation - $0.rotation) * alpha } ?? character.rotation
+            var aloft = false
+            if case .motion(let intent, _) = character.activity { aloft = intent.isHeld || (intent.isLanding && height > 1e-6) }
             return Placed(id: character.id, order: order, position: position,
                           feet: ScenePoint(x: ground.x, y: ground.y - height), depth: ground.y,
-                          support: character.support ?? (alpha < 1 ? before?.support : nil), pose: pose)
+                          support: character.support ?? (alpha < 1 ? before?.support : nil), pose: pose,
+                          rotation: rotation, aloft: aloft)
         }
     }
 
@@ -290,7 +385,7 @@ final class FrameBuilder {
         }
         // 角色之間：站得高（遠）的先畫；一樣時後上台的畫在後面（前面）。前面的角色不會插到已經放好的角色後面
         var lastCharacter: Int?
-        for character in placed.sorted(by: { ($0.depth, $0.order) < ($1.depth, $1.order) }) {
+        for character in placed.filter({ !$0.aloft }).sorted(by: { ($0.depth, $0.order) < ($1.depth, $1.order) }) {
             var at = order.firstIndex { $0.depth > character.depth } ?? order.count
             if let lastCharacter { at = max(at, lastCharacter + 1) }
             for (k, item) in order.enumerated() {
@@ -307,7 +402,9 @@ final class FrameBuilder {
         }
         let background = Sprite(key: .background, x: 0, y: 0,
                                 width: Double(iso.canvasWidth), height: Double(iso.canvasHeight))
-        return [background] + order.map(\.sprite)
+        // 拎著、在空中的畫在所有東西前面（ADR 0014）
+        let aloft = placed.filter(\.aloft).sorted { ($0.depth, $0.order) < ($1.depth, $1.order) }.map(sprite(of:))
+        return [background] + order.map(\.sprite) + aloft
     }
 
     /// 角色和一件家具的前後。
@@ -332,22 +429,39 @@ final class FrameBuilder {
     private func sprite(of character: Placed) -> Sprite {
         let rig = castRigs[character.id] ?? .placeholder
         let canvas = rig.look(character.pose.look).flatMap { rig.drawn($0.source) } ?? rig.front
+        var turn: (degrees: Double, pivot: VectorRig.Point)?
+        if character.rotation != 0, let hold = castMotions[character.id]?.motion(named: "held")?.hold,
+           let pivot = Self.holdPivot(hold, rig: rig, look: character.pose.look) {
+            turn = (character.rotation, pivot)
+        }
         return Sprite(key: .character(character.id), x: character.feet.x - canvas.feet.x, y: character.feet.y - canvas.feet.y,
-                      width: canvas.canvas.width, height: canvas.canvas.height, pose: character.pose)
+                      width: canvas.canvas.width, height: canvas.canvas.height, pose: character.pose, turn: turn)
     }
 
     /// 繪製清單：角色每個部件的矩陣把部件的畫布座標換到畫面上的 pt（姿勢 → 放到箱庭上 → 鏡頭 → 縮放）。
     /// 藏起來的部件不放進去；看得到的特效緊接在那隻角色後面（蓋在牠上面，ADR 0010），沒有那個形狀的特效不畫。
     /// 造型有影子的（ADR 0011）先畫影子，再畫那隻角色。
-    private func drawList(_ sprites: [Sprite], _ transform: ViewTransform, wanted: Set<DrawList.LookKey>) -> DrawList {
+    /// `marks` 是落點在箱庭上的位置（ADR 0014）：地板上的共用特效，緊接在背景後面。
+    private func drawList(_ sprites: [Sprite], _ transform: ViewTransform, wanted: Set<DrawList.LookKey>,
+                          marks: [ScenePoint] = []) -> DrawList {
+        let scale = Affine2D.scale(transform.pointsPerUnit, transform.pointsPerUnit)
+        let markItems = marks.flatMap { at in
+            Self.landingMarks.map { mark in
+                DrawList.Item.effect(mark.name, transform: scale * Affine2D.translation(at.x - transform.topLeftX, at.y - transform.topLeftY),
+                                     alpha: mark.alpha)
+            }
+        }
         let items: [DrawList.Item] = sprites.flatMap { sprite -> [DrawList.Item] in
             switch sprite.key {
-            case .background, .furniture:
+            case .background:
+                return [.polygons(sprite.key)] + markItems
+            case .furniture:
                 return [.polygons(sprite.key)]
             case .character(let id):
                 guard let pose = sprite.pose, let rig = castRigs[id], let frame = rig.frame(pose) else { return [] }
-                let toScreen = Affine2D.scale(transform.pointsPerUnit, transform.pointsPerUnit)
-                    * Affine2D.translation(sprite.x - transform.topLeftX, sprite.y - transform.topLeftY)
+                // 整隻轉動（ADR 0014）以捏的地方為中心，套在部件、特效、影子外面
+                let turn = sprite.turn.map { Affine2D.around($0.pivot, .rotation(degrees: $0.degrees)) } ?? .identity
+                let toScreen = scale * Affine2D.translation(sprite.x - transform.topLeftX, sprite.y - transform.topLeftY) * turn
                 let parts = rig.shownParts(frame.look, pose).map {
                     DrawList.Part(name: $0, transform: toScreen * (frame.transforms[$0] ?? .identity))
                 }
@@ -419,12 +533,32 @@ final class FrameBuilder {
     }
 
     /// 拖曳中：每次只套用和上一次相比移了多少，捏合中不捲動，捏完剩一根手指拖也不跳。
+    /// 從角色身上開始（ADR 0014）：拎得起來就拎起來（之後每次手指移動送地板上的點，不捲動）；不給拎就送「拎起來」讓模擬播不耐煩，
+    /// 和不行時一樣改成捲動。
     func panChanged(translation: CGSize, startLocation: CGPoint, now: Double) {
-        if lastDrag == nil { dragStartedOnCharacter = character(at: startLocation) != nil }
+        if lastDrag == nil, let id = character(at: startLocation), let target = latest?.character(id) {
+            switch target.pickUp {
+            case .allowed:
+                holding = id
+                holdingFacing = target.facing.whenHeld
+                holdStarted = now
+                onPickUp(id)
+            case .refused:
+                onPickUp(id)
+            case .no:
+                break
+            }
+        }
         let last = lastDrag ?? .zero
         lastDrag = translation
         lastTouch = now
-        guard !dragStartedOnCharacter, pinchStart == nil, var moved = camera else { return }
+        finger = CGPoint(x: startLocation.x + translation.width, y: startLocation.y + translation.height)
+        if let id = holding {
+            if let finger, let point = heldPoint(finger: finger, id: id) { onHoldAt(id, point) }
+            onChange()
+            return
+        }
+        guard pinchStart == nil, var moved = camera else { return }
         // 手指往右拖，畫面往右移，也就是鏡頭往左
         moved.moveTo(x: moved.centerX - (translation.width - last.width) / zoom,
                      y: moved.centerY - (translation.height - last.height) / zoom)
@@ -433,15 +567,17 @@ final class FrameBuilder {
     }
 
     func panEnded(now: Double) {
+        if let id = holding { onRelease(id) }
+        holding = nil
         lastDrag = nil
-        dragStartedOnCharacter = false
+        finger = nil
         lastTouch = now
         onChange()
     }
 
     /// 捏合中：連續縮放，以捏合開始的位置為中心。
     func pinchChanged(magnification: Double, anchor: CGPoint, now: Double) {
-        guard let current = camera else { return }
+        guard holding == nil, let current = camera else { return }   // 拎著時不縮放（ADR 0014）
         let start = pinchStart ?? (zoom, (current.centerX, current.centerY))
         pinchStart = start
         lastTouch = now
@@ -450,7 +586,7 @@ final class FrameBuilder {
 
     /// 放開：停在放開時的倍率（向量任何倍率都清楚，不用吸附）。
     func pinchEnded(magnification: Double, anchor: CGPoint, now: Double) {
-        if let start = pinchStart {
+        if holding == nil, let start = pinchStart {
             apply(zoom: zoomLimits().clamped(start.zoom * magnification), from: start, anchor: anchor)
         }
         pinchStart = nil

@@ -45,8 +45,9 @@ struct TapReactionTests {
     @Test func bundledDefaultIsValid() throws {
         let config = try #require(InteractionConfig.bundled(), "App 裡的 interactions.json 讀不到或不合理")
         var expected = Self.config
-        expected.version = 2
+        expected.version = 3
         expected.asleep = .init(wakeChance: 0.2, dozing: "dozeBumped")              // 睡著時被點 20% 會醒，打瞌睡沒醒就嚇一跳（作者 2026-12-01 決定）
+        expected.pickUp = .init(fling: .init(aboveDegrees: 20, tiles: [1, 2], patience: 25))   // 晃到 20° 甩出去 1～2 格、扣 25（ADR 0014）
         #expect(config == expected)
     }
 
@@ -62,7 +63,7 @@ struct TapReactionTests {
             }
         }
         #expect(problem { _ in } == nil)
-        #expect(problem { $0.version = 3 } == .unsupportedVersion(3))
+        #expect(problem { $0.version = 4 } == .unsupportedVersion(4))
         #expect(problem { $0.asleep = .init(wakeChance: 1.5) } == .invalid("asleep.wakeChance"))
         #expect(problem { $0.version = 2; $0.asleep = .init(wakeChance: 0) } == nil)
         #expect(problem { $0.reactions.facingOwner = [] } == .invalid("reactions.facingOwner"))

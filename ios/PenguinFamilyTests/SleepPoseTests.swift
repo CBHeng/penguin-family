@@ -302,7 +302,7 @@ struct SleepPoseTests {
         #expect(problem("\"hit\": 0.4", "\"hit\": 1.5") == .invalid("kick.cues.hit"))
         #expect(problem("\"clips\": { \"lie\": { \"tracks\": {} } } },\n\"kick\"",
                         "\"clips\": { \"lie\": { \"tracks\": {} } }, \"cues\": { \"hit\": 1 } },\n\"kick\"") == .invalid("sleepSpread.cues.hit"))
-        #expect(problem("\"version\": 5", "\"version\": 6") == .unsupportedVersion(6))
+        #expect(problem("\"version\": 5", "\"version\": 7") == .unsupportedVersion(7))
     }
 
     /// `wander.json` 第 5 版：睡姿只給睡覺、有睡姿就要有翻身的秒數、機率在 0～1。

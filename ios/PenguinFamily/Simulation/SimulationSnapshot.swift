@@ -45,6 +45,16 @@ nonisolated struct SimulationSnapshot: Equatable, Sendable {
         }
     }
 
+    /// 這一刻拎不拎得起來（ADR 0014）：畫面準備照它決定拖曳是拎起來還是捲動。
+    enum PickUp: Equatable, Sendable {
+        /// 拎得起來。
+        case allowed
+        /// 不給拎（耐心不夠）：拖曳改成捲動，模擬收到「拎起來」時播不耐煩。
+        case refused
+        /// 不行（睡著、在床上、正在放下，或這隻沒有拎起來的動作與資料）：拖曳改成捲動。
+        case no
+    }
+
     /// 台上的一隻。
     struct Character: Equatable, Sendable {
         let id: CharacterID
@@ -61,6 +71,13 @@ nonisolated struct SimulationSnapshot: Equatable, Sendable {
         /// 已經排定、接下來會播的動作（ADR 0012），依先後；畫面準備照它把會用到的姿勢先在背景畫好。
         /// 例如走去床邊時是上床與睡覺，上床時是睡覺。
         var upcoming: [CharacterBehavior.Intent] = []
+        /// 拎不拎得起來（ADR 0014）。
+        var pickUp: PickUp = .no
+        /// 整隻轉幾度（ADR 0014，畫面上順時針為正）：拎著時往臉那邊斜加上擺動，放開後在空中轉回來。
+        /// 以被拎著的動作的捏的地方（`hold`）為中心；0 不轉。
+        var rotation = 0.0
+        /// 落點的格子（ADR 0014）：拎著時是放下會落在哪，放開後在空中時是要落地的那一格；其他時候是 nil。
+        var landing: Tile? = nil
     }
 
     /// 第幾個節拍結束時的樣子。

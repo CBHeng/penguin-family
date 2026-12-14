@@ -13,9 +13,10 @@ import os
 ///                  "facingAway": [{ "motions": ["startle"], "weight": 1 }] },
 ///   "greeting": { "motion": "happyHello", "afterHours": 4 },
 ///   "patience": { "motion": "annoyed", "max": 100, "perTap": 25, "recoverPerSecond": 5, "below": 20 },
-///   "asleep": { "wakeChance": 0.2, "dozing": "dozeBumped" } }
+///   "asleep": { "wakeChance": 0.2, "dozing": "dozeBumped" },
+///   "pickUp": { "fling": { "aboveDegrees": 20, "tiles": [1, 2], "patience": 25 } } }
 /// ```
-/// 第 1 版沒有 `asleep`，也讀得懂。
+/// 第 1 版沒有 `asleep`、第 2 版沒有 `pickUp`，也讀得懂。
 /// 閒著（待機、站著、走路中）被點時，依序：
 /// 1. 背對主人（左後、右後）：從 `reactions.facingAway` 挑，連開心哈囉都排在後面（作者 2026-11-27 決定）。
 ///    這一下照樣扣耐心；點下去時耐心已經低於門檻，就直接播不耐煩、不播背對的反應。欠著的開心哈囉留到下一次。
@@ -33,10 +34,15 @@ import os
 ///   正在播被揍到、揍人時沒醒就不另外反應。沒有被揍到的動作時照舊醒。
 /// - 打瞌睡也照這個規則（作者 2026-12-01 決定）：沒醒就播 `dozing`（坐著被嚇到），播完接著打瞌睡；不寫或沒有這個動作時照舊一點就醒。
 ///   坐下途中被點照舊一點就醒。
+///
+/// 拎起來（第 3 版的 `pickUp`，可以不寫；不寫就拎不起來；作者 2026-12-02 決定，ADR 0014）：
+/// - 耐心低於 `patience.below` 時不給拎：播不耐煩（`patience.motion`），手指改成捲動。沒寫 `patience` 就一直給拎。
+/// - 放開時晃到 `fling.aboveDegrees` 度以上就甩出去：往晃的方向走 `fling.tiles` 那麼多格（晃得越大越遠），扣 `fling.patience` 耐心。
+///   沒到就正常放下，不扣。拎起來不扣耐心，也不算用掉開心哈囉。
 nonisolated struct InteractionConfig: Decodable, Equatable, Sendable {
-    static let supportedVersion = 2
-    /// 讀得懂的版本：第 1 版沒有 `asleep`。
-    static let readableVersions = 1...2
+    static let supportedVersion = 3
+    /// 讀得懂的版本：第 1 版沒有 `asleep`，第 2 版沒有 `pickUp`。
+    static let readableVersions = 1...3
 
     /// 一組反應：依權重挑到這組時，組裡的動作隨機挑一個。
     struct Reaction: Decodable, Equatable, Sendable {
@@ -66,6 +72,21 @@ nonisolated struct InteractionConfig: Decodable, Equatable, Sendable {
         var dozing: String? = nil
     }
 
+    /// 拎起來（第 3 版，ADR 0014）。
+    struct PickUp: Decodable, Equatable, Sendable {
+        /// 甩出去。
+        struct Fling: Decodable, Equatable, Sendable {
+            /// 放開時晃到幾度以上算甩出去。
+            var aboveDegrees: Double
+            /// 往晃的方向走幾格：剛到門檻是第一個，晃到最大是第二個。
+            var tiles: [Double]
+            /// 甩出去扣多少耐心。
+            var patience: Double
+        }
+
+        var fling: Fling
+    }
+
     struct PatienceConfig: Decodable, Equatable, Sendable {
         var motion: String
         var max: Double
@@ -79,6 +100,7 @@ nonisolated struct InteractionConfig: Decodable, Equatable, Sendable {
     var greeting: Greeting? = nil
     var patience: PatienceConfig? = nil
     var asleep: Asleep? = nil
+    var pickUp: PickUp? = nil
 
     static func decode(_ data: Data) throws -> InteractionConfig {
         let config = try JSONDecoder().decode(InteractionConfig.self, from: data)
@@ -91,6 +113,13 @@ nonisolated struct InteractionConfig: Decodable, Equatable, Sendable {
         guard Self.readableVersions.contains(version) else { throw InteractionConfigError.unsupportedVersion(version) }
         if let asleep, !(0...1).contains(asleep.wakeChance) { throw InteractionConfigError.invalid("asleep.wakeChance") }
         if let dozing = asleep?.dozing, dozing.isEmpty { throw InteractionConfigError.invalid("asleep.dozing") }
+        if let fling = pickUp?.fling {
+            guard fling.aboveDegrees > 0, fling.aboveDegrees.isFinite else { throw InteractionConfigError.invalid("pickUp.fling.aboveDegrees") }
+            guard fling.tiles.count == 2, fling.tiles.allSatisfy({ $0 >= 0 && $0.isFinite }), fling.tiles[0] <= fling.tiles[1] else {
+                throw InteractionConfigError.invalid("pickUp.fling.tiles")
+            }
+            guard fling.patience >= 0, fling.patience.isFinite else { throw InteractionConfigError.invalid("pickUp.fling.patience") }
+        }
         guard reactions.facingOwner.contains(where: { $0.weight > 0 }) else { throw InteractionConfigError.invalid("reactions.facingOwner") }
         for (name, list) in [("facingOwner", reactions.facingOwner), ("facingAway", reactions.facingAway)] {
             for (i, reaction) in list.enumerated() {

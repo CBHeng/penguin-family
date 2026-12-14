@@ -76,11 +76,19 @@ struct GameView: View {
         // 打開 App 時不特別迎接：牠們一上台就做自己的事（遊戲設計的「一天的節奏」）
     }
 
-    /// 主人點了哪一隻就記下，不論角色當下有沒有回應；時間是點的當下，背景寫入的先後不影響順序。
+    /// 主人點了哪一隻就記下，不論角色當下有沒有回應；拎起來、甩出去也記（ADR 0014，之後解鎖算互動次數）。
+    /// 時間是那一刻，背景寫入的先後不影響順序。
     private func record(_ outputs: [Simulation.Output]) {
         guard let events else { return }
-        for case .ownerTapped(let id, let date) in outputs {
-            Task { await events.record(.ownerTapped, characterID: id.rawValue, at: date) }
+        for output in outputs {
+            let entry: (kind: EventKind, id: CharacterID, date: Date)
+            switch output {
+            case .ownerTapped(let id, let date): entry = (.ownerTapped, id, date)
+            case .pickedUp(let id, let date): entry = (.pickedUp, id, date)
+            case .flung(let id, let date): entry = (.flung, id, date)
+            case .finished, .arrived: continue
+            }
+            Task { await events.record(entry.kind, characterID: entry.id.rawValue, at: entry.date) }
         }
     }
 }
