@@ -295,6 +295,63 @@ struct PickUpTests {
         #expect(sent.released == [first] && builder.holding == nil)
     }
 
+    @Test func holdingStillOnAPickableCharacterPicksItUp() throws {
+        let builder = try Self.builder(), first = FrameBuilderTests.ids[0], sent = Sent(builder)
+        FrameBuilderTests.build(builder, Self.standing(.allowed))
+        let before = builder.camera
+        let start = try FrameBuilderTests.onCharacter(builder, at: FrameBuilderTests.positions[0])
+        builder.panChanged(translation: .zero, startLocation: start, now: 0)                       // 按下
+        builder.panChanged(translation: CGSize(width: 3, height: 0), startLocation: start, now: 0.2) // 手指微微動不算拖曳
+        FrameBuilderTests.build(builder, Self.standing(.allowed), now: 0.4)
+        #expect(sent.picked.isEmpty && builder.holding == nil && !builder.longPressed)
+        #expect(builder.camera == before)                                                         // 還沒決定，不捲動
+        FrameBuilderTests.build(builder, Self.standing(.allowed), now: FrameBuilder.press.seconds)
+        #expect(sent.picked == [first] && builder.holding == first && builder.longPressed)
+        #expect(!sent.points.isEmpty)                                                             // 手指沒動也送點
+        builder.panEnded(now: 1)
+        #expect(sent.released == [first] && builder.longPressed)                                  // 放開時不算點一下
+        builder.panChanged(translation: .zero, startLocation: start, now: 2)
+        #expect(!builder.longPressed)                                                             // 下一次按下時清掉
+    }
+
+    @Test func holdingStillOnARefusingOrSleepingCharacterDoesNotPickItUp() throws {
+        for state in [SimulationSnapshot.PickUp.refused, .no] {
+            let builder = try Self.builder(), sent = Sent(builder)
+            FrameBuilderTests.build(builder, Self.standing(state))
+            let start = try FrameBuilderTests.onCharacter(builder, at: FrameBuilderTests.positions[0])
+            builder.panChanged(translation: .zero, startLocation: start, now: 0)
+            FrameBuilderTests.build(builder, Self.standing(state), now: 0.6)
+            #expect(builder.holding == nil && builder.longPressed, "\(state)")
+            #expect(sent.picked == (state == .refused ? [FrameBuilderTests.ids[0]] : []), "\(state)")   // 不給拎時播不耐煩
+        }
+    }
+
+    @Test func aQuickTouchOrAPinchIsNotAHold() throws {
+        let builder = try Self.builder(), sent = Sent(builder)
+        FrameBuilderTests.build(builder, Self.standing(.allowed))
+        let start = try FrameBuilderTests.onCharacter(builder, at: FrameBuilderTests.positions[0])
+        builder.panChanged(translation: .zero, startLocation: start, now: 0)
+        builder.panEnded(now: 0.1)
+        FrameBuilderTests.build(builder, Self.standing(.allowed), now: 1)                         // 放開後不會再變成按住
+        #expect(sent.picked.isEmpty && !builder.longPressed)
+        builder.panChanged(translation: .zero, startLocation: start, now: 2)
+        builder.pinchChanged(magnification: 0.9, anchor: start, now: 2.1)                          // 兩根手指不算按住
+        FrameBuilderTests.build(builder, Self.standing(.allowed), now: 3)
+        #expect(sent.picked.isEmpty && !builder.longPressed)
+    }
+
+    @Test func draggingScrollsOnlyAfterTheFingerMovesFarEnough() throws {
+        let builder = try Self.builder()
+        FrameBuilderTests.build(builder, Self.standing(.allowed))
+        let before = try #require(builder.camera)
+        builder.panChanged(translation: .zero, startLocation: .zero, now: 0)
+        builder.panChanged(translation: CGSize(width: -6, height: 0), startLocation: .zero, now: 0.1)
+        #expect(builder.camera == before)
+        builder.panChanged(translation: CGSize(width: -30, height: 0), startLocation: .zero, now: 0.2)
+        let after = try #require(builder.camera)
+        #expect(abs(after.centerX - (before.centerX + 30 / builder.zoom)) < 1e-9)               // 從按下的地方算，整段都捲
+    }
+
     @Test func refusedOrNotPickableCharactersScroll() throws {
         for state in [SimulationSnapshot.PickUp.refused, .no] {
             let builder = try Self.builder(), sent = Sent(builder)

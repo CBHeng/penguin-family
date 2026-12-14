@@ -12,7 +12,8 @@ import Foundation
 /// - **不分物種**（ADR 0009）：照每隻的動作資料找片段、播到這一刻，不知道是哪種動物、哪個動作。造型沒有某個方向時
 ///   （例如灰色剪影沒有斜向）面向鏡頭。缺角色包的替身在交給這裡之前就換好了（`StandIn`）。
 /// - **鏡頭**：一開始對準第一隻的身體中央；閒置後慢慢回到第一隻身邊（作者 2026-11-19 決定），第一隻不在台上時看下一隻。
-/// - **拎起來**（ADR 0014）：拖曳從角色身上開始時，照快照的「拎不拎得起來」決定拎還是捲動。拎著時牠整隻掛在指尖上方
+/// - **拎起來**（ADR 0014）：手指一按下就開始，移動 10pt 算拖曳、按住不動約半秒算按住（不算點一下）；從角色身上開始的，
+///   照快照的「拎不拎得起來」決定拎還是捲動。拎著時牠整隻掛在指尖上方
 ///   （不被手指蓋住），把手指換算成牠正下方的地板上的點，交給外面送進模擬（位置經過模擬，作者 2026-12-02 決定）；
 ///   手指或牠靠近畫面邊緣時鏡頭往那邊捲，手指沒動也照樣送。
 ///   快照的整隻轉動以被拎著的動作的捏的地方為中心套在所有部件外面；拎著、在空中的畫在最前面；落點畫成地板上的共用特效。
@@ -29,6 +30,8 @@ final class FrameBuilder {
     static let fingertipClearance = 25.0
     /// 送了「拎起來」幾秒後快照還不是拎著，就當作模擬沒接受（例如那一刻牠剛好開始坐下），這次拖曳改成捲動。
     static let pickUpTimeout = 0.25
+    /// 按下後，手指移動幾 pt 算拖曳、按住不動幾秒算按住（作者 2026-12-14 決定按住也拎起來，ADR 0014）。實機上調。
+    static let press = (moveDistance: 10.0, seconds: 0.5)
     /// 落點的共用特效與透明度（ADR 0014）。
     static let landingMarks = [(name: "landingTile", alpha: 0.25), (name: "landingShadow", alpha: 0.28)]
 
@@ -124,8 +127,12 @@ final class FrameBuilder {
     private var hasBuilt = false
     /// 鏡頭在第一格之前就建好了（先量到畫面大小）：第一格時再對準第一隻。
     private var needsFocus = false
-    /// 這次拖曳上一次的手指移動量；不在拖曳時是 nil。
+    /// 這次觸控上一次的手指移動量；手指沒按著時是 nil。
     private var lastDrag: CGSize?
+    /// 這次觸控按下的時間與位置（真實時間），還沒決定是拖曳還是按住；決定後、手指沒按著時是 nil。
+    private var pending: (since: Double, at: CGPoint)?
+    /// 這次觸控按住不動到了 `press.seconds`：放開時不算點一下。下一次按下時清掉。
+    private(set) var longPressed = false
     private var pinchStart: (zoom: Double, center: (x: Double, y: Double))?
     private var lastTouch = -Double.infinity
     private var lastBuild: Double?
@@ -185,6 +192,12 @@ final class FrameBuilder {
         let elapsed = lastBuild.map { min(max(now - $0, 0), 0.1) } ?? (1.0 / 60)
         lastBuild = now
         latest = current
+        if let press = pending, now - press.since >= Self.press.seconds {
+            longPressed = true
+            pending = nil
+            startHolding(at: press.at, now: now)
+            sendFinger()
+        }
         followHeld(current, now: now, elapsed: elapsed)
         let placed = place(previous: previous, current: current, at: time)
         focus = focus(of: placed)
@@ -532,29 +545,27 @@ final class FrameBuilder {
         onChange()
     }
 
-    /// 拖曳中：每次只套用和上一次相比移了多少，捏合中不捲動，捏完剩一根手指拖也不跳。
-    /// 從角色身上開始（ADR 0014）：拎得起來就拎起來（之後每次手指移動送地板上的點，不捲動）；不給拎就送「拎起來」讓模擬播不耐煩，
-    /// 和不行時一樣改成捲動。
+    /// 手指按著（一按下就開始）：先等手指移動 `press.moveDistance` 或按住不動 `press.seconds`（每一格看），
+    /// 才決定這次是拖曳還是按住，之前不捲動。之後每次只套用和上一次相比移了多少，捏合中不捲動，捏完剩一根手指拖也不跳。
+    /// 從角色身上開始（ADR 0014）：拖曳或按住都一樣，拎得起來就拎起來（之後每次手指移動送地板上的點，不捲動）；
+    /// 不給拎就送「拎起來」讓模擬播不耐煩，和不行時一樣改成捲動。
     func panChanged(translation: CGSize, startLocation: CGPoint, now: Double) {
-        if lastDrag == nil, let id = character(at: startLocation), let target = latest?.character(id) {
-            switch target.pickUp {
-            case .allowed:
-                holding = id
-                holdingFacing = target.facing.whenHeld
-                holdStarted = now
-                onPickUp(id)
-            case .refused:
-                onPickUp(id)
-            case .no:
-                break
-            }
+        if lastDrag == nil {
+            lastDrag = .zero
+            pending = (now, startLocation)
+            longPressed = false
+        }
+        lastTouch = now
+        finger = CGPoint(x: startLocation.x + translation.width, y: startLocation.y + translation.height)
+        if pending != nil {
+            guard hypot(translation.width, translation.height) >= Self.press.moveDistance else { onChange(); return }
+            pending = nil
+            startHolding(at: startLocation, now: now)
         }
         let last = lastDrag ?? .zero
         lastDrag = translation
-        lastTouch = now
-        finger = CGPoint(x: startLocation.x + translation.width, y: startLocation.y + translation.height)
-        if let id = holding {
-            if let finger, let point = heldPoint(finger: finger, id: id) { onHoldAt(id, point) }
+        if holding != nil {
+            sendFinger()
             onChange()
             return
         }
@@ -570,13 +581,36 @@ final class FrameBuilder {
         if let id = holding { onRelease(id) }
         holding = nil
         lastDrag = nil
+        pending = nil
         finger = nil
         lastTouch = now
         onChange()
     }
 
+    /// 決定這次觸控是拖曳或按住時：從角色身上開始的，照快照的「拎不拎得起來」拎起來或送給模擬播不耐煩（ADR 0014）。
+    private func startHolding(at start: CGPoint, now: Double) {
+        guard let id = character(at: start), let target = latest?.character(id) else { return }
+        switch target.pickUp {
+        case .allowed:
+            holding = id
+            holdingFacing = target.facing.whenHeld
+            holdStarted = now
+            onPickUp(id)
+        case .refused:
+            onPickUp(id)
+        case .no:
+            break
+        }
+    }
+
+    /// 拎著時把手指換算成地板上的點送出去。
+    private func sendFinger() {
+        if let id = holding, let finger, let point = heldPoint(finger: finger, id: id) { onHoldAt(id, point) }
+    }
+
     /// 捏合中：連續縮放，以捏合開始的位置為中心。
     func pinchChanged(magnification: Double, anchor: CGPoint, now: Double) {
+        pending = nil                                                 // 兩根手指不算按住
         guard holding == nil, let current = camera else { return }   // 拎著時不縮放（ADR 0014）
         let start = pinchStart ?? (zoom, (current.centerX, current.centerY))
         pinchStart = start

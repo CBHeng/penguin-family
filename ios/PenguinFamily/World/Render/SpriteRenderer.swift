@@ -20,7 +20,6 @@ final class SpriteRenderer: NSObject, MTKViewDelegate {
 
     /// 向量部件的貼圖每單位幾個實體像素（ADR 0012，作者 2026-11-27 決定）：箱庭最大的縮放（每單位 3pt）× 最細的螢幕（3 倍），
     /// 每支手機一樣，不跟螢幕倍率走（`displayScale` 保留給之後要分開時用）。
-    /// 抱抱近景（每單位 8pt）會糊，做抱抱（A1 第 16 項）時再用「用到才畫」另外準備高解析度的（假設，到時候再決定）。
     static func vectorPixelsPerUnit(displayScale: Double) -> Double {
         RoomZoom.maxPointsPerUnit * sharpestScreenScale
     }
